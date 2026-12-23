@@ -62,7 +62,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/xsdk"
           PREFIX="$HOME/xsdk-gcc" WORK="$HOME/xsdk-gcc-work" \
-            JOBS="$(nproc)" tools/toolchain/build.sh
+            JOBS="$(nproc)" bash tools/toolchain/build.sh
       - name: Build XSDK runtime and tools
         run: |
           cd "$RUNNER_TEMP/xsdk"
