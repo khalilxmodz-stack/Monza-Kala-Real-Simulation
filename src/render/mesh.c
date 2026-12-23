@@ -1,52 +1,216 @@
 #include "mesh.h"
+
 #include <stdlib.h>
 #include <string.h>
+
 #include "xsdk/gpu.h"
+
 #define KMSH_HEADER_BYTES 12u
 #define KMSH_PART_BYTES 60u
 #define KMSH_VERTEX_BYTES 32u
-static uint16_t u16le(const uint8_t*p){return (uint16_t)(p[0]|((uint16_t)p[1]<<8));}
-static uint32_t u32le(const uint8_t*p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
-static float f32le(const uint8_t*p){union{uint32_t u;float f;}v;v.u=u32le(p);return v.f;}
-static void gpu_write(volatile uint32_t*m,const void*src,uint32_t bytes){
-    const uint8_t*p=(const uint8_t*)src;
-    for(uint32_t i=0;i<bytes/4u;i++){uint32_t word;memcpy(&word,p+i*4u,4);m[i]=word;}
-    xsdk_gpu_invalidate(xsdk_gpu_address(m),bytes);
+
+static uint16_t read_u16_le(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
-bool kix_gpu_mesh_create(KixGpuMesh*m,const KixMeshVertex*v,uint32_t vc,const uint16_t*ix,uint32_t ic){
-    if(!m||!v||!ix||!vc||!ic||ic>65535u)return false;
-    memset(m,0,sizeof(*m));m->vertex_count=vc;m->index_count=ic;
-    m->vertex_bytes=vc*(uint32_t)sizeof(KixMeshVertex);m->index_bytes=(ic*2u+3u)&~3u;
-    m->vertex_memory=xsdk_gpu_alloc(m->vertex_bytes);m->index_memory=xsdk_gpu_alloc(m->index_bytes);
-    if(!m->vertex_memory||!m->index_memory){kix_gpu_mesh_destroy(m);return false;}
-    uint8_t*p=(uint8_t*)calloc(1,m->index_bytes);if(!p){kix_gpu_mesh_destroy(m);return false;}
-    memcpy(p,ix,ic*2u);gpu_write(m->vertex_memory,v,m->vertex_bytes);gpu_write(m->index_memory,p,m->index_bytes);free(p);return true;
+
+static uint32_t read_u32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0]
+        | ((uint32_t)p[1] << 8)
+        | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[3] << 24);
 }
-void kix_gpu_mesh_destroy(KixGpuMesh*m){if(!m)return;if(m->index_memory)xsdk_gpu_free(m->index_memory);if(m->vertex_memory)xsdk_gpu_free(m->vertex_memory);memset(m,0,sizeof(*m));}
-void kix_gpu_mesh_draw(const KixGpuMesh*m){
-    if(!m||!m->vertex_memory||!m->index_memory||!m->index_count)return;
-    xsdk_gpu_set_vertices(0,xsdk_gpu_address(m->vertex_memory),m->vertex_bytes);
-    xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST,xsdk_gpu_address(m->index_memory),m->index_count,false);
+
+static float read_f32_le(const uint8_t *p)
+{
+    union {
+        uint32_t u;
+        float f;
+    } value;
+    value.u = read_u32_le(p);
+    return value.f;
 }
-bool kix_model_load_kmesh(KixGpuModel*model,const uint8_t*data,size_t size){
-    if (!model || !data || size < KMSH_HEADER_BYTES) return false;
+
+static void gpu_write(
+    volatile uint32_t *memory,
+    const void *source_data,
+    uint32_t size_bytes)
+{
+    const uint8_t *source = (const uint8_t *)source_data;
+    for (uint32_t i = 0; i < size_bytes / 4u; ++i) {
+        uint32_t word;
+        memcpy(&word, source + i * 4u, sizeof(word));
+        memory[i] = word;
+    }
+    xsdk_gpu_invalidate(xsdk_gpu_address(memory), size_bytes);
+}
+
+bool kix_gpu_mesh_create(
+    KixGpuMesh *mesh,
+    const KixMeshVertex *vertices,
+    uint32_t vertex_count,
+    const uint16_t *indices,
+    uint32_t index_count)
+{
+    if (mesh == NULL || vertices == NULL || indices == NULL
+        || vertex_count == 0 || index_count == 0 || index_count > 65535u) {
+        return false;
+    }
+
+    memset(mesh, 0, sizeof(*mesh));
+    mesh->vertex_count = vertex_count;
+    mesh->index_count = index_count;
+    mesh->vertex_bytes = vertex_count * (uint32_t)sizeof(KixMeshVertex);
+    mesh->index_bytes =
+        (index_count * (uint32_t)sizeof(uint16_t) + 3u) & ~3u;
+
+    mesh->vertex_memory = xsdk_gpu_alloc(mesh->vertex_bytes);
+    mesh->index_memory = xsdk_gpu_alloc(mesh->index_bytes);
+    if (mesh->vertex_memory == NULL || mesh->index_memory == NULL) {
+        kix_gpu_mesh_destroy(mesh);
+        return false;
+    }
+
+    uint8_t *padded_indices = (uint8_t *)calloc(1, mesh->index_bytes);
+    if (padded_indices == NULL) {
+        kix_gpu_mesh_destroy(mesh);
+        return false;
+    }
+
+    memcpy(padded_indices, indices, index_count * sizeof(uint16_t));
+    gpu_write(mesh->vertex_memory, vertices, mesh->vertex_bytes);
+    gpu_write(mesh->index_memory, padded_indices, mesh->index_bytes);
+    free(padded_indices);
+    return true;
+}
+
+void kix_gpu_mesh_destroy(KixGpuMesh *mesh)
+{
+    if (mesh == NULL) {
+        return;
+    }
+    if (mesh->index_memory != NULL) {
+        xsdk_gpu_free(mesh->index_memory);
+    }
+    if (mesh->vertex_memory != NULL) {
+        xsdk_gpu_free(mesh->vertex_memory);
+    }
+    memset(mesh, 0, sizeof(*mesh));
+}
+
+void kix_gpu_mesh_draw(const KixGpuMesh *mesh)
+{
+    if (mesh == NULL || mesh->vertex_memory == NULL
+        || mesh->index_memory == NULL || mesh->index_count == 0) {
+        return;
+    }
+
+    xsdk_gpu_set_vertices(
+        0, xsdk_gpu_address(mesh->vertex_memory), mesh->vertex_bytes);
+    xsdk_gpu_draw_indexed(
+        XSDK_PRIMITIVE_TRIANGLE_LIST,
+        xsdk_gpu_address(mesh->index_memory),
+        mesh->index_count,
+        false);
+}
+
+bool kix_model_load_kmesh(
+    KixGpuModel *model, const uint8_t *data, size_t size)
+{
+    if (model == NULL || data == NULL || size < KMSH_HEADER_BYTES) {
+        return false;
+    }
     memset(model, 0, sizeof(*model));
-    if(memcmp(data,"KMSH",4)||u16le(data+4)!=1)return false;
-    uint16_t count=u16le(data+6);uint32_t table=u32le(data+8);
-    if(!count||count>KIX_MODEL_MAX_PARTS||table>size||(size_t)count*KMSH_PART_BYTES>size-table)return false;
-    for(uint32_t i=0;i<count;i++){
-        const uint8_t*h=data+table+i*KMSH_PART_BYTES;
-        uint32_t mat=u32le(h+16),vc=u32le(h+20),ic=u32le(h+24),vo=u32le(h+28),io=u32le(h+32),vb=u32le(h+36),ib=u32le(h+40);
-        if(!vc||!ic||ic>65535u||vb!=vc*KMSH_VERTEX_BYTES||ib!=ic*2u||vo>size||vb>size-vo||io>size||ib>size-io)goto fail;
-        KixMeshVertex*v=(KixMeshVertex*)malloc(vc*sizeof(*v));uint16_t*ix=(uint16_t*)malloc(ic*sizeof(*ix));
-        if(!v||!ix){free(v);free(ix);goto fail;}
-        for(uint32_t j=0;j<vc;j++){const uint8_t*p=data+vo+j*KMSH_VERTEX_BYTES;float a[8];for(uint32_t k=0;k<8;k++)a[k]=f32le(p+k*4u);
-            memcpy(v[j].position,a,12);memcpy(v[j].normal,a+3,12);memcpy(v[j].uv,a+6,8);}
-        for(uint32_t j=0;j<ic;j++)ix[j]=u16le(data+io+j*2u);
-        KixGpuMesh*part=&model->parts[i];if(!kix_gpu_mesh_create(part,v,vc,ix,ic)){free(v);free(ix);goto fail;}
-        memcpy(part->name,h,16);part->material_id=mat;part->pivot[0]=f32le(h+48);part->pivot[1]=f32le(h+52);part->pivot[2]=f32le(h+56);
-        free(v);free(ix);model->part_count++;
-    }return true;
-fail:kix_model_destroy(model);return false;
+
+    if (memcmp(data, "KMSH", 4) != 0 || read_u16_le(data + 4) != 1u) {
+        return false;
+    }
+
+    const uint16_t part_count = read_u16_le(data + 6);
+    const uint32_t table_offset = read_u32_le(data + 8);
+    if (part_count == 0 || part_count > KIX_MODEL_MAX_PARTS
+        || table_offset > size
+        || (size_t)part_count * KMSH_PART_BYTES > size - table_offset) {
+        return false;
+    }
+
+    for (uint32_t part_index = 0; part_index < part_count; ++part_index) {
+        const uint8_t *header =
+            data + table_offset + part_index * KMSH_PART_BYTES;
+        const uint32_t material = read_u32_le(header + 16);
+        const uint32_t vertex_count = read_u32_le(header + 20);
+        const uint32_t index_count = read_u32_le(header + 24);
+        const uint32_t vertex_offset = read_u32_le(header + 28);
+        const uint32_t index_offset = read_u32_le(header + 32);
+        const uint32_t vertex_bytes = read_u32_le(header + 36);
+        const uint32_t index_bytes = read_u32_le(header + 40);
+
+        if (vertex_count == 0 || index_count == 0 || index_count > 65535u
+            || vertex_bytes != vertex_count * KMSH_VERTEX_BYTES
+            || index_bytes != index_count * 2u
+            || vertex_offset > size || vertex_bytes > size - vertex_offset
+            || index_offset > size || index_bytes > size - index_offset) {
+            goto fail;
+        }
+
+        KixMeshVertex *vertices =
+            (KixMeshVertex *)malloc(vertex_count * sizeof(KixMeshVertex));
+        uint16_t *indices =
+            (uint16_t *)malloc(index_count * sizeof(uint16_t));
+        if (vertices == NULL || indices == NULL) {
+            free(vertices);
+            free(indices);
+            goto fail;
+        }
+
+        for (uint32_t i = 0; i < vertex_count; ++i) {
+            const uint8_t *source =
+                data + vertex_offset + i * KMSH_VERTEX_BYTES;
+            float values[8];
+            for (uint32_t j = 0; j < 8; ++j) {
+                values[j] = read_f32_le(source + j * 4u);
+            }
+            memcpy(vertices[i].position, values, 3u * sizeof(float));
+            memcpy(vertices[i].normal, values + 3, 3u * sizeof(float));
+            memcpy(vertices[i].uv, values + 6, 2u * sizeof(float));
+        }
+
+        for (uint32_t i = 0; i < index_count; ++i) {
+            indices[i] = read_u16_le(data + index_offset + i * 2u);
+        }
+
+        KixGpuMesh *part = &model->parts[part_index];
+        if (!kix_gpu_mesh_create(
+                part, vertices, vertex_count, indices, index_count)) {
+            free(vertices);
+            free(indices);
+            goto fail;
+        }
+
+        memcpy(part->name, header, sizeof(part->name));
+        part->material_id = material;
+        part->pivot[0] = read_f32_le(header + 48);
+        part->pivot[1] = read_f32_le(header + 52);
+        part->pivot[2] = read_f32_le(header + 56);
+        free(vertices);
+        free(indices);
+        model->part_count++;
+    }
+    return true;
+
+fail:
+    kix_model_destroy(model);
+    return false;
 }
-void kix_model_destroy(KixGpuModel*m){if(!m)return;for(uint32_t i=0;i<m->part_count;i++)kix_gpu_mesh_destroy(&m->parts[i]);memset(m,0,sizeof(*m));}
+
+void kix_model_destroy(KixGpuModel *model)
+{
+    if (model == NULL) {
+        return;
+    }
+    for (uint32_t i = 0; i < model->part_count; ++i) {
+        kix_gpu_mesh_destroy(&model->parts[i]);
+    }
+    memset(model, 0, sizeof(*model));
+}
