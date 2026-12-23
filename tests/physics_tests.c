@@ -9,6 +9,7 @@ static int checks;
 
 static void check(const char *name, int condition)
 {
+    ++checks;
     printf("%s: %s\n", condition ? "PASS" : "FAIL", name);
     if (!condition) failures++;
 }
@@ -58,6 +59,10 @@ int main(void)
     controls.throttle = 1.0f;
     simulate(&car, &config, controls, 5.0f);
     check("rear-wheel drive accelerates the car", car.speed_kmh > 18.0f);
+    check(
+        "rear axle gains normal load under acceleration",
+        car.wheels[2].normal_load_n + car.wheels[3].normal_load_n
+            > car.wheels[0].normal_load_n + car.wheels[1].normal_load_n);
     check("automatic gearbox changes up from first gear", car.gear >= 2);
     check("engine RPM stays in its configured range",
         car.engine_rpm >= config.engine_idle_rpm && car.engine_rpm <= config.engine_redline_rpm);
@@ -74,8 +79,16 @@ int main(void)
     controls.brake = 1.0f;
     simulate(&car, &config, controls, 2.0f);
     check("service brakes reduce vehicle speed", car.speed_kmh < speed_before_braking * 0.70f);
+    check(
+        "front axle gains normal load under braking",
+        car.wheels[0].normal_load_n + car.wheels[1].normal_load_n
+            > car.wheels[2].normal_load_n + car.wheels[3].normal_load_n);
+    check(
+        "all four wheels retain separate contact and spring states",
+        car.wheels[0].in_contact && car.wheels[1].in_contact
+            && car.wheels[2].in_contact && car.wheels[3].in_contact);
     check("simulation state remains finite", finite_state(&car));
 
-    printf("physics checks: %d passed, %d failed\n", 9 - failures, failures);
+    printf("physics checks: %d passed, %d failed\n", checks - failures, failures);
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

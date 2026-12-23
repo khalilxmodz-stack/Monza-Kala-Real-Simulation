@@ -109,9 +109,17 @@ void kix_vehicle_reset(KixVehicleState *state, const KixVehicleConfig *config)
     state->body_height_m = 0.82f;
     state->gear = 1;
     state->engine_rpm = config->engine_idle_rpm;
+    const float initial_compression = config->suspension_rest_m
+        - ((state->body_height_m - 0.15f) - config->tire_radius_m);
     for (int i = 0; i < KIX_VEHICLE_WHEELS; ++i) {
+        const bool front = i == WHEEL_FRONT_LEFT || i == WHEEL_FRONT_RIGHT;
         state->wheels[i].ground_height_m = 0.0f;
         state->wheels[i].in_contact = true;
+        state->wheels[i].suspension_compression_m = initial_compression;
+        state->wheels[i].normal_load_n = config->mass_kg
+            * config->gravity_m_s2
+            * (front ? config->front_weight_fraction
+                     : 1.0f - config->front_weight_fraction) * 0.5f;
     }
 }
 
