@@ -12,7 +12,8 @@ static void setv(KixMeshVertex*v,float x,float y,float z,float u,float t){
     v->normal[0]=0;v->normal[1]=1;v->normal[2]=0;v->uv[0]=u;v->uv[1]=t;
 }
 void monza_track_build(MonzaTrack*t){
-    if(!t)return;memset(t,0,sizeof(*t));
+    if (!t) return;
+    memset(t, 0, sizeof(*t));
     for(uint32_t i=0;i<MONZA_TRACK_SEGMENTS;i++){
         float a=2*PI*(float)i/(float)MONZA_TRACK_SEGMENTS,cx=RX*cosf(a),cz=RZ*sinf(a);
         float nx=cosf(a)/RX,nz=sinf(a)/RZ,l=sqrtf(nx*nx+nz*nz);nx/=l;nz/=l;

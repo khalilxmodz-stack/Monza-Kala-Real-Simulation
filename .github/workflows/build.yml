@@ -59,12 +59,13 @@ jobs:
             ~/xsdk-gcc
             ~/xsdk-gcc-work
             ~/.cache/monza-xsdk-build
-          key: \${{ runner.os }}-monza-xsdk-\${{ env.XSDK_REF }}-gcc15-binutils247-newlib46-sdkbuild-v3
+          key: ${{ runner.os }}-monza-xsdk-${{ env.XSDK_REF }}-gcc15-binutils247-newlib46-sdkbuild-v3
       - name: Install XSDK build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bison flex texinfo libgmp-dev \
-            libmpfr-dev libmpc-dev curl xz-utils patch python3 cmake ninja-build git
+            libmpfr-dev libmpc-dev curl xz-utils patch python3 cmake ninja-build git glslang-tools
+          sudo ln -sf "$(command -v glslangValidator)" /usr/local/bin/glslang
       - name: Build cached Xenon PowerPC toolchain when missing
         if: steps.xsdk-cache.outputs.cache-hit != 'true'
         run: |

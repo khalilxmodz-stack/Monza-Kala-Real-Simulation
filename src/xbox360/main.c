@@ -130,6 +130,7 @@ int main(void){
         static const float grass[4]={.11f,.28f,.15f,1},road[4]={.16f,.17f,.19f,1};
         xsdk_gpu_set_target(width,height);xsdk_gpu_set_depth_stencil(&renderer.depth);
         xsdk_gpu_set_raster(&renderer.raster);xsdk_gpu_set_shaders(&renderer.vertex,&renderer.pixel);
+        xsdk_built_shader_set_literals(&car_vert);xsdk_built_shader_set_literals(&car_frag);
         draw_mesh(&renderer.ground,&vp,&world,grass);draw_mesh(&renderer.road,&vp,&world,road);
         draw_car(&renderer,&car,&cfg,&vp);hud_text(hud,sizeof(hud),&car,&input);
         xsdk_text_draw(22,20,1,0xFFF0F3F7,hud);xsdk_gpu_resolve(address,width,height,CLEAR_ARGB);xsdk_present_end();

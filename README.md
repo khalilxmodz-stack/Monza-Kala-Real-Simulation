@@ -1,10 +1,10 @@
 # Monza Kala Real Simulation
 
 **Platform:** Xbox 360 RGH/JTAG  
-**Executable:** native Xbox 360 \`.xex\`  
+**Executable:** native Xbox 360 `.xex`  
 **Current milestone:** 0.2.0 — 3D single-player prototype
 
-Monza Kala is a car-only driving simulation project. The first vehicle is the BMW E30 1985 GLB stored in \`models/\`. The project is built in C around a lightweight vehicle-physics module and the open-source XSDK runtime.
+Monza Kala is a car-only driving simulation project. The first vehicle is the BMW E30 1985 GLB stored in `models/`. The project is built in C around a lightweight vehicle-physics module and the open-source XSDK runtime.
 
 ## Implemented in this milestone
 
@@ -12,7 +12,7 @@ Monza Kala is a car-only driving simulation project. The first vehicle is the BM
 - Four spring/damper suspension corners, Ackermann steering, tyre slip and a combined-grip friction ellipse.
 - GLB 2.0 scene traversal with node transforms applied before asset conversion.
 - Offline GLB-to-KMSH converter. KMSH stores local-space positions, normals, UV coordinates, 16-bit indices and per-part pivots.
-- Automatic separation of the supplied merged Tire mesh into \`Wheel_FL\`, \`Wheel_FR\`, \`Wheel_RL\` and \`Wheel_RR\`.
+- Automatic separation of the supplied merged Tire mesh into `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and `Wheel_RR`.
 - Native XSDK indexed-mesh rendering, depth testing, directional lighting and a third-person chase camera.
 - Procedural oval test circuit, generated as a triangle mesh.
 - Vertical triangle queries against the same rendered road/ground mesh for each suspension corner.
@@ -34,7 +34,7 @@ The first renderer currently uses per-material lighting tints. The original GLB 
 
 The converter writes a compact little-endian file with:
 
-- 12-byte header: magic \`KMSH\`, version, part count and table offset.
+- 12-byte header: magic `KMSH`, version, part count and table offset.
 - One fixed 60-byte record per mesh part.
 - Interleaved 32-byte vertices: position (3 floats), normal (3 floats), UV (2 floats).
 - 16-bit triangle indices and a local pivot for each wheel.
@@ -44,27 +44,27 @@ The converter embeds the generated KMSH bytes into a C header during the Xbox bu
 
 Run the converter locally:
 
-\`\`\`sh
+```sh
 python3 tools/glb_to_kmesh.py models/low_poly_car_-_bmw_e30_1985_white.glb \\
   --output build/bmw_e30.kmesh \\
   --header build/generated/bmw_e30_asset.h \\
   --report build/bmw_e30_report.json
 python3 tools/check_kmesh_report.py build/bmw_e30_report.json build/bmw_e30.kmesh
-\`\`\`
+```
 
 ## Build and cache
 
 GitHub Actions builds the host tests and the Xbox 360 title separately. The XEX job caches:
 
-- \`~/xsdk-gcc\`: the Xenon PowerPC cross-compiler and binutils.
-- \`~/xsdk-gcc-work\`: downloaded sources, intermediate compiler builds and completed-stage stamps.
-- \`~/.cache/monza-xsdk-build\`: compiled XSDK runtime objects, \`libxsdk.a\` and the host shader compiler \`libxsc.so\`.
+- `~/xsdk-gcc`: the Xenon PowerPC cross-compiler and binutils.
+- `~/xsdk-gcc-work`: downloaded sources, intermediate compiler builds and completed-stage stamps.
+- `~/.cache/monza-xsdk-build`: compiled XSDK runtime objects, `libxsdk.a` and the host shader compiler `libxsc.so`.
 
-The XSDK revision is pinned in \`.github/workflows/build.yml\`; changing that revision or intentionally changing the compiler build recipe requires a cache-key version bump. On a cold runner, the toolchain still has to be built once. Later workflow runs restore the compiler and SDK caches and only rebuild project files and changed dependencies.
+The XSDK revision is pinned in `.github/workflows/build.yml`; changing that revision or intentionally changing the compiler build recipe requires a cache-key version bump. On a cold runner, the toolchain still has to be built once. Later workflow runs restore the compiler and SDK caches and only rebuild project files and changed dependencies.
 
 Build artifacts:
-- \`Monza-Kala-Xbox360-XEX\`: \`monza_kala.xex\`
-- \`Monza-Kala-BMW-E30-KMSH\`: converted runtime model and validation report
+- `Monza-Kala-Xbox360-XEX`: `monza_kala.xex`
+- `Monza-Kala-BMW-E30-KMSH`: converted runtime model and validation report
 
 ## Split-screen is intentionally last
 

@@ -29,7 +29,8 @@ void kix_gpu_mesh_draw(const KixGpuMesh*m){
     xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST,xsdk_gpu_address(m->index_memory),m->index_count,false);
 }
 bool kix_model_load_kmesh(KixGpuModel*model,const uint8_t*data,size_t size){
-    if(!model||!data||size<KMSH_HEADER_BYTES)return false;memset(model,0,sizeof(*model));
+    if (!model || !data || size < KMSH_HEADER_BYTES) return false;
+    memset(model, 0, sizeof(*model));
     if(memcmp(data,"KMSH",4)||u16le(data+4)!=1)return false;
     uint16_t count=u16le(data+6);uint32_t table=u32le(data+8);
     if(!count||count>KIX_MODEL_MAX_PARTS||table>size||(size_t)count*KMSH_PART_BYTES>size-table)return false;
