@@ -113,6 +113,13 @@ void monza_track_build(MonzaTrack *track)
         };
         memcpy(&track->road_indices[i * 6u], road_triangles, sizeof(road_triangles));
 
+    }
+
+    /* Build rails only after every road vertex, including the wrapped next segment, exists. */
+    for (uint32_t i = 0; i < MONZA_TRACK_SEGMENTS; ++i) {
+        const float angle = 2.0f * PI * (float)i / (float)MONZA_TRACK_SEGMENTS;
+        const float center_x = RX * cosf(angle);
+        const float center_z = RZ * sinf(angle);
         const uint32_t next_i = (i + 1u) % MONZA_TRACK_SEGMENTS;
         add_barrier_quad(
             track,
