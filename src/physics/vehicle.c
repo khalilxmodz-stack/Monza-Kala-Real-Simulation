@@ -326,11 +326,21 @@ static void step_subframe(
         const float slip_ratio = clampf_local(
             (predicted_omega * config->tire_radius_m - wheel_forward_speed) / denominator,
             -3.0f, 3.0f);
-        const float slip_angle = atanf(
-            wheel_lateral_speed / fmaxf(fabsf(wheel_forward_speed), 0.75f));
+        const float slip_angle = atan2f(
+            wheel_lateral_speed, fabsf(wheel_forward_speed) + 0.75f);
 
-        float mu_long = config->tire_mu;
-        float mu_lat = config->tire_mu;
+        const bool front_axle =
+            i == WHEEL_FRONT_LEFT || i == WHEEL_FRONT_RIGHT;
+        const float static_axle_fraction = front_axle
+            ? config->front_weight_fraction : 1.0f - config->front_weight_fraction;
+        const float static_corner_load = config->mass_kg
+            * config->gravity_m_s2 * static_axle_fraction * 0.5f;
+        const float load_ratio = clampf_local(
+            wheel->normal_load_n / fmaxf(static_corner_load, 1.0f), 0.35f, 1.8f);
+        /* Real tyres are load-sensitive: doubling vertical load gives less than double grip. */
+        const float load_sensitive_mu = config->tire_mu * powf(load_ratio, -0.08f);
+        float mu_long = load_sensitive_mu;
+        float mu_lat = load_sensitive_mu;
         if (rear_driven && input->handbrake > 0.01f)
             mu_lat *= 1.0f - 0.60f * input->handbrake;
 
@@ -355,6 +365,9 @@ static void step_subframe(
         total_force_x += body_force_x;
         total_force_z += body_force_z;
         yaw_moment += local_z * body_force_x - local_x * body_force_z;
+        /* A small pneumatic trail makes the front tyres self-align instead of letting yaw build forever. */
+        if (!rear_driven)
+            yaw_moment -= force_lat * 0.055f;
 
         wheel->longitudinal_force_n = force_long;
         wheel->lateral_force_n = force_lat;
@@ -390,13 +403,19 @@ static void step_subframe(
         net_force_x / config->mass_kg, -30.0f, 30.0f);
     state->longitudinal_acceleration_m_s2 = clampf_local(
         net_force_z / config->mass_kg, -30.0f, 30.0f);
-    state->velocity_lateral_m_s += net_force_x / config->mass_kg * dt;
-    state->velocity_forward_m_s += net_force_z / config->mass_kg * dt;
+    /* Convert inertial acceleration into the rotating vehicle-local frame (Coriolis terms). */
+    state->velocity_lateral_m_s +=
+        (net_force_x / config->mass_kg
+         + state->yaw_rate_rad_s * state->velocity_forward_m_s) * dt;
+    state->velocity_forward_m_s +=
+        (net_force_z / config->mass_kg
+         - state->yaw_rate_rad_s * state->velocity_lateral_m_s) * dt;
 
     const float yaw_inertia = config->mass_kg
         * (squaref_local(config->wheelbase_m) + squaref_local(config->front_track_m)) / 12.0f;
     state->yaw_rate_rad_s += yaw_moment / fmaxf(yaw_inertia, 1.0f) * dt;
-    state->yaw_rate_rad_s *= 0.9992f;
+    state->yaw_rate_rad_s *= expf(-1.15f * dt);
+    state->yaw_rate_rad_s = clampf_local(state->yaw_rate_rad_s, -2.8f, 2.8f);
     state->yaw_rad += state->yaw_rate_rad_s * dt;
 
     const float cy = cosf(state->yaw_rad);
@@ -409,21 +428,49 @@ static void step_subframe(
     state->z_m += world_vz * dt;
 
     if (sweep_sphere != NULL) {
-        float hit_fraction = 1.0f;
-        float normal_x = 0.0f;
-        float normal_z = 0.0f;
-        float penetration = 0.0f;
-        if (sweep_sphere(
-                previous_x, previous_z, state->x_m, state->z_m,
-                state->body_height_m, 0.92f, collision_user,
-                &hit_fraction, &normal_x, &normal_z, &penetration)) {
-            hit_fraction = clampf_local(hit_fraction, 0.0f, 1.0f);
+        /* Three overlapping swept spheres approximate the full chassis length, not just its centre. */
+        static const float body_offsets[3] = { -1.20f, 0.0f, 1.20f };
+        const float previous_yaw = state->yaw_rad - state->yaw_rate_rad_s * dt;
+        const float previous_sine = sinf(previous_yaw);
+        const float previous_cosine = cosf(previous_yaw);
+        const float current_sine = sinf(state->yaw_rad);
+        const float current_cosine = cosf(state->yaw_rad);
+        float earliest_hit = 1.0f;
+        float hit_normal_x = 0.0f;
+        float hit_normal_z = 0.0f;
+        float hit_penetration = 0.0f;
+        bool collided = false;
+
+        for (int sample = 0; sample < 3; ++sample) {
+            const float offset = body_offsets[sample];
+            const float from_x = previous_x + previous_sine * offset;
+            const float from_z = previous_z + previous_cosine * offset;
+            const float to_x = state->x_m + current_sine * offset;
+            const float to_z = state->z_m + current_cosine * offset;
+            float hit_fraction = 1.0f;
+            float normal_x = 0.0f;
+            float normal_z = 0.0f;
+            float penetration = 0.0f;
+            if (sweep_sphere(
+                    from_x, from_z, to_x, to_z,
+                    state->body_height_m, 0.72f, collision_user,
+                    &hit_fraction, &normal_x, &normal_z, &penetration)
+                && hit_fraction <= earliest_hit) {
+                collided = true;
+                earliest_hit = clampf_local(hit_fraction, 0.0f, 1.0f);
+                hit_normal_x = normal_x;
+                hit_normal_z = normal_z;
+                hit_penetration = penetration;
+            }
+        }
+
+        if (collided) {
             state->x_m = previous_x
-                + (state->x_m - previous_x) * hit_fraction
-                + normal_x * (penetration + 0.02f);
+                + (state->x_m - previous_x) * earliest_hit
+                + hit_normal_x * (hit_penetration + 0.025f);
             state->z_m = previous_z
-                + (state->z_m - previous_z) * hit_fraction
-                + normal_z * (penetration + 0.02f);
+                + (state->z_m - previous_z) * earliest_hit
+                + hit_normal_z * (hit_penetration + 0.025f);
 
             /* Resolve the impact in world space, then return to the car's local frame. */
             const float yaw_cos = cosf(state->yaw_rad);
@@ -432,17 +479,18 @@ static void step_subframe(
                 + state->velocity_forward_m_s * yaw_sin;
             float velocity_z = -state->velocity_lateral_m_s * yaw_sin
                 + state->velocity_forward_m_s * yaw_cos;
-            const float normal_speed = velocity_x * normal_x + velocity_z * normal_z;
+            const float normal_speed =
+                velocity_x * hit_normal_x + velocity_z * hit_normal_z;
             if (normal_speed < 0.0f) {
-                const float tangent_x = velocity_x - normal_speed * normal_x;
-                const float tangent_z = velocity_z - normal_speed * normal_z;
-                velocity_x = -0.10f * normal_speed * normal_x + 0.88f * tangent_x;
-                velocity_z = -0.10f * normal_speed * normal_z + 0.88f * tangent_z;
+                const float tangent_x = velocity_x - normal_speed * hit_normal_x;
+                const float tangent_z = velocity_z - normal_speed * hit_normal_z;
+                velocity_x = -0.06f * normal_speed * hit_normal_x + 0.82f * tangent_x;
+                velocity_z = -0.06f * normal_speed * hit_normal_z + 0.82f * tangent_z;
                 state->velocity_lateral_m_s =
                     velocity_x * yaw_cos - velocity_z * yaw_sin;
                 state->velocity_forward_m_s =
                     velocity_x * yaw_sin + velocity_z * yaw_cos;
-                state->yaw_rate_rad_s *= 0.72f;
+                state->yaw_rate_rad_s *= 0.58f;
             }
         }
     }

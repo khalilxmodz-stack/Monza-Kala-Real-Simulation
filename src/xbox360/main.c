@@ -39,6 +39,14 @@ typedef struct {
     KixGpuMesh ground;
 } Renderer;
 
+typedef struct {
+    bool initialized;
+    float yaw;
+    float x;
+    float y;
+    float z;
+} ChaseCameraState;
+
 /* GLSL location 0 maps to POSITION and location 1 maps to COLOR in XSDK.
    The second stream element contains normal vectors, stored in the COLOR semantic slot. */
 static const XsdkVertexElement vertex_layout[] = {
@@ -196,23 +204,52 @@ static Mat4 matrix_perspective(float aspect)
     return result;
 }
 
-static Mat4 chase_camera(
-    const KixVehicleState *car, uint32_t width, uint32_t height)
+static float angle_delta(float from, float to)
 {
-    const float sine = sinf(car->yaw_rad);
-    const float cosine = cosf(car->yaw_rad);
+    return atan2f(sinf(to - from), cosf(to - from));
+}
+
+static Mat4 chase_camera(
+    ChaseCameraState *camera,
+    const KixVehicleState *car,
+    uint32_t width,
+    uint32_t height,
+    float dt,
+    float eye_position[3])
+{
+    if (!camera->initialized) {
+        camera->yaw = car->yaw_rad;
+        camera->x = car->x_m - sinf(camera->yaw) * 8.2f;
+        camera->y = car->body_height_m + 2.85f;
+        camera->z = car->z_m - cosf(camera->yaw) * 8.2f;
+        camera->initialized = true;
+    }
+
+    /* The view rotates behind the car with inertia, so steering does not spin the horizon instantly. */
+    const float yaw_blend = 1.0f - expf(-3.2f * dt);
+    camera->yaw += angle_delta(camera->yaw, car->yaw_rad) * yaw_blend;
+
+    const float desired_x = car->x_m - sinf(camera->yaw) * 8.2f;
+    const float desired_y = car->body_height_m + 2.85f;
+    const float desired_z = car->z_m - cosf(camera->yaw) * 8.2f;
+    const float position_blend = 1.0f - expf(-4.4f * dt);
+    camera->x += (desired_x - camera->x) * position_blend;
+    camera->y += (desired_y - camera->y) * position_blend;
+    camera->z += (desired_z - camera->z) * position_blend;
+
+    eye_position[0] = camera->x;
+    eye_position[1] = camera->y;
+    eye_position[2] = camera->z;
+
     const Mat4 view = matrix_look_at(
-        car->x_m - sine * 8.2f,
-        car->body_height_m + 2.85f,
-        car->z_m - cosine * 8.2f,
-        car->x_m + sine * 1.3f,
-        car->body_height_m - 0.10f,
-        car->z_m + cosine * 1.3f);
+        camera->x, camera->y, camera->z,
+        car->x_m + sinf(camera->yaw) * 1.15f,
+        car->body_height_m - 0.08f,
+        car->z_m + cosf(camera->yaw) * 1.15f);
     const Mat4 projection =
         matrix_perspective((float)width / (float)height);
     return matrix_multiply(&projection, &view);
 }
-
 static void draw_mesh(
     const KixGpuMesh *mesh,
     const Mat4 *view_projection,
@@ -242,9 +279,10 @@ static void draw_car(
     const Mat4 body_roll = matrix_rotate_z(-car->roll_rad);
     body_model = matrix_multiply(&body_model, &body_pitch);
     body_model = matrix_multiply(&body_model, &body_roll);
-    static const float body_tint[4] = { 0.86f, 0.89f, 0.94f, 1.0f };
-    static const float glass_tint[4] = { 0.12f, 0.20f, 0.25f, 1.0f };
-    static const float tire_tint[4] = { 0.045f, 0.050f, 0.055f, 1.0f };
+    /* Alpha stores the material's environment-reflection strength for the pixel shader. */
+    static const float body_tint[4] = { 0.72f, 0.78f, 0.86f, 0.90f };
+    static const float glass_tint[4] = { 0.10f, 0.19f, 0.24f, 0.58f };
+    static const float tire_tint[4] = { 0.025f, 0.030f, 0.035f, 0.04f };
 
     for (uint32_t i = 0; i < renderer->car.part_count; ++i) {
         const KixGpuMesh *part = &renderer->car.parts[i];
@@ -290,17 +328,19 @@ static void build_hud(
     char *buffer,
     size_t capacity,
     const KixVehicleState *car,
-    const KixVehicleInput *input)
+    const KixVehicleInput *input,
+    float fps)
 {
     (void)snprintf(
         buffer, capacity,
         "MONZA KALA / BMW E30 1985\n"
-        "SPEED %5.1f KM/H   GEAR %d   RPM %.0f\n"
+        "SPEED %5.1f KM/H   GEAR %d   RPM %.0f   FPS %4.1f\n"
         "THROTTLE %3.0f%%  BRAKE %3.0f%%  HANDBRAKE %s\n"
         "LEFT STICK: STEER  RT: ACCEL  LT: BRAKE  A: HANDBRAKE  BACK: EXIT",
         (double)car->speed_kmh,
         car->gear,
         (double)car->engine_rpm,
+        (double)fps,
         (double)(input->throttle * 100.0f),
         (double)(input->brake * 100.0f),
         input->handbrake > 0.5f ? "ON" : "OFF");
@@ -396,6 +436,11 @@ int main(void)
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t frames = 0;
+    uint32_t fps_frames = 0;
+    float fps = 60.0f;
+    uint64_t fps_window_start = 0;
+    uint64_t previous_frame_time = 0;
+    ChaseCameraState camera = { 0 };
     char hud[320];
 
     kix_vehicle_default_config(&config);
@@ -436,15 +481,25 @@ int main(void)
     xsdk_log_write(
         "monza: display %ux%u; model parts %u",
         (unsigned)width, (unsigned)height, (unsigned)renderer.car.part_count);
+    KeQuerySystemTime(&fps_window_start);
+    previous_frame_time = fps_window_start;
 
     while (!quit) {
+        uint64_t frame_time = previous_frame_time;
+        KeQuerySystemTime(&frame_time);
+        float frame_dt = frame_time > previous_frame_time
+            ? (float)(frame_time - previous_frame_time) * 0.0000001f
+            : 1.0f / 60.0f;
+        previous_frame_time = frame_time;
+        frame_dt = clampf_local(frame_dt, 1.0f / 240.0f, 0.05f);
+
         read_player_one(&controls, &quit);
         if (quit) {
             break;
         }
 
         kix_vehicle_step_ex(
-            &car, &config, &controls, 1.0f / 60.0f,
+            &car, &config, &controls, frame_dt,
             monza_track_height_at, &track,
             monza_track_sweep_sphere, &track);
 
@@ -454,15 +509,19 @@ int main(void)
             break;
         }
 
-        const Mat4 view_projection = chase_camera(&car, width, height);
+        float camera_position[3];
+        const Mat4 view_projection = chase_camera(
+            &camera, &car, width, height, frame_dt, camera_position);
         static const Mat4 world = { {
             1, 0, 0, 0,
             0, 1, 0, 0,
             0, 0, 1, 0,
             0, 0, 0, 1
         } };
-        static const float grass_tint[4] = { 0.11f, 0.28f, 0.15f, 1.0f };
-        static const float road_tint[4] = { 0.16f, 0.17f, 0.19f, 1.0f };
+        static const float grass_tint[4] = { 0.11f, 0.28f, 0.15f, 0.015f };
+        static const float road_tint[4] = { 0.16f, 0.17f, 0.19f, 0.13f };
+        static const float sun_direction[3] = { -0.35f, 0.82f, 0.44f };
+        static const float sun_color[3] = { 1.18f, 1.08f, 0.92f };
 
         xsdk_gpu_set_target(width, height);
         xsdk_gpu_set_depth_stencil(&renderer.depth);
@@ -471,16 +530,35 @@ int main(void)
         xsdk_built_shader_set_literals(&car_vert);
         xsdk_built_shader_set_literals(&car_frag);
 
+        const float lighting_constants[12] = {
+            camera_position[0], camera_position[1], camera_position[2], 1.0f,
+            sun_direction[0], sun_direction[1], sun_direction[2], 0.0f,
+            sun_color[0], sun_color[1], sun_color[2], 1.0f
+        };
+        xsdk_gpu_set_pixel_constants(
+            CAR_FRAG_PUSH, lighting_constants, CAR_FRAG_PUSH_REGISTERS);
+
         draw_mesh(&renderer.ground, &view_projection, &world, grass_tint);
         draw_mesh(&renderer.road, &view_projection, &world, road_tint);
         draw_car(&renderer, &car, &config, &view_projection);
 
-        build_hud(hud, sizeof(hud), &car, &controls);
+        build_hud(hud, sizeof(hud), &car, &controls, fps);
         xsdk_text_draw(22, 20, 1, 0xFFF0F3F7, hud);
         xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
         xsdk_present_end();
 
-        if (++frames % 600u == 0u) {
+        ++frames;
+        ++fps_frames;
+        uint64_t fps_now = frame_time;
+        KeQuerySystemTime(&fps_now);
+        const uint64_t fps_elapsed = fps_now - fps_window_start;
+        if (fps_elapsed >= 10000000ull) {
+            fps = (float)fps_frames * 10000000.0f / (float)fps_elapsed;
+            fps_window_start = fps_now;
+            fps_frames = 0;
+        }
+
+        if (frames % 600u == 0u) {
             xsdk_log_write(
                 "monza: %u frames %.1f km/h gear %d",
                 (unsigned)frames, (double)car.speed_kmh, car.gear);

@@ -19,6 +19,13 @@ if report["wheelbase_metres"]<2.0 or report["wheelbase_metres"]>3.2:
     raise SystemExit("converted wheelbase is outside plausible BMW E30 bounds")
 if report["track_width_metres"]<1.0 or report["track_width_metres"]>2.0:
     raise SystemExit("converted track width is outside plausible BMW E30 bounds")
+if report.get("engine_forward_axis") != "-source_X":
+    raise SystemExit("engine forward-axis conversion is not the corrected BMW E30 basis")
+wheel_parts={p["name"]:p for p in report["parts"]}
+front_z=(wheel_parts["Wheel_FL"]["pivot_metres"][2]+wheel_parts["Wheel_FR"]["pivot_metres"][2])*0.5
+rear_z=(wheel_parts["Wheel_RL"]["pivot_metres"][2]+wheel_parts["Wheel_RR"]["pivot_metres"][2])*0.5
+if front_z<0.7 or rear_z>-0.7 or front_z<=rear_z:
+    raise SystemExit("wheel labels or forward-facing pivots are reversed")
 for i in range(count):
     off=table+i*60
     _,mat,vc,ic,vo,io,vb,ib,flags=struct.unpack_from("<16s8I",mesh,off)

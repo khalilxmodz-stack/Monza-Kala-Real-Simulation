@@ -29,4 +29,4 @@ target_include_directories(monza_kala PRIVATE include src "${CMAKE_CURRENT_BINAR
 set_target_properties(monza_kala PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
 target_compile_options(monza_kala PRIVATE -O2 -Wall -Wextra -Werror)
 xsdk_add_shaders(monza_kala car.vert car.frag)
-xsdk_add_xex(monza_kala TITLE_ID 0x4D4B5253 NAME "Monza Kala Racing" VERSION 0.2.0.1)
+xsdk_add_xex(monza_kala TITLE_ID 0x4D4B5253 NAME "Monza Kala Racing" VERSION 0.3.0.0)

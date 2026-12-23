@@ -139,11 +139,11 @@ def make_parts(items):
     miny,maxy=min(v[1] for v in pts),max(v[1] for v in pts)
     spanx,spanz=maxx-minx,maxz-minz
     if spanx<100 or spanz<100: raise AssetError("Tire mesh does not contain four spatially separated wheels")
-    front_x=maxx-spanx*0.094; rear_x=minx+spanx*0.094
+    front_x=minx+spanx*0.094; rear_x=maxx-spanx*0.094
     left_z=minz+spanz*0.094; right_z=maxz-spanz*0.094
     origin_x=(front_x+rear_x)*0.5; origin_z=(left_z+right_z)*0.5
     wheel_y=(miny+maxy)*0.5
-    # Engine coordinates: X=lateral, Y=up, Z=forward; source GLB is millimetres.
+    # Engine coordinates: X=lateral, Y=up, Z=forward. This GLB faces source -X.
     wheel_defs=[("Wheel_FL",front_x,left_z),("Wheel_FR",front_x,right_z),
                 ("Wheel_RL",rear_x,left_z),("Wheel_RR",rear_x,right_z)]
     selected={name:[] for name,_,_ in wheel_defs}; trim=[]
@@ -158,16 +158,16 @@ def make_parts(items):
             else: trim.append((source_id,face))
     def build(name,mat,matname,faces,pivot=None):
         remap={}; vertices=[]; indices=[]
-        pv=(0,0,0) if pivot is None else ((pivot[2]-origin_z)*.001,pivot[1]*.001,(pivot[0]-origin_x)*.001)
+        pv=(0,0,0) if pivot is None else ((pivot[2]-origin_z)*.001,pivot[1]*.001,(origin_x-pivot[0])*.001)
         for source,face in faces:
             item=items[source]
             for old in face:
                 key=(source,old); idx=remap.get(key)
                 if idx is None:
                     p=item["pos"][old]; n=item["normal"][old]; uv=item["uv"][old]
-                    v=((p[2]-origin_z)*.001,p[1]*.001,(p[0]-origin_x)*.001)
+                    v=((p[2]-origin_z)*.001,p[1]*.001,(origin_x-p[0])*.001)
                     if pivot is not None: v=tuple(v[i]-pv[i] for i in range(3))
-                    nn=(n[2],n[1],n[0]); l=math.sqrt(sum(x*x for x in nn)) or 1; nn=tuple(x/l for x in nn)
+                    nn=(n[2],n[1],-n[0]); l=math.sqrt(sum(x*x for x in nn)) or 1; nn=tuple(x/l for x in nn)
                     idx=len(vertices); remap[key]=idx; vertices.append(tuple(v)+tuple(nn)+tuple(uv))
                 indices.append(idx)
         return {"name":name,"material":mat,"matname":matname,"vertices":vertices,"indices":indices,"pivot":pv}
@@ -184,8 +184,9 @@ def make_parts(items):
         parts.append(build("Tire_Trim",tire["material"],tire["matname"],trim))
     return parts,{"wheel_triangles":{n:len(selected[n]) for n,_,_ in wheel_defs},
                   "unassigned_tire_triangles":len(trim),
-                  "wheelbase_metres":(front_x-rear_x)*.001,
-                  "track_width_metres":(right_z-left_z)*.001}
+                  "wheelbase_metres":(rear_x-front_x)*.001,
+                  "track_width_metres":(right_z-left_z)*.001,
+                  "engine_forward_axis":"-source_X"}
 
 def write_mesh(parts,path):
     if len(parts)>12: raise AssetError("KMSH supports at most 12 parts")

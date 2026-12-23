@@ -2,7 +2,7 @@
 
 **Platform:** Xbox 360 RGH/JTAG  
 **Executable:** native Xbox 360 `.xex`  
-**Current milestone:** 0.2.0 — 3D single-player prototype
+**Current milestone:** 0.3.0 — improved rendering, camera and vehicle handling
 
 Monza Kala is a car-only driving simulation project. The first vehicle is the BMW E30 1985 GLB stored in `models/`. The project is built in C around a lightweight vehicle-physics module and the open-source XSDK runtime.
 
@@ -13,13 +13,15 @@ Monza Kala is a car-only driving simulation project. The first vehicle is the BM
 - GLB 2.0 scene traversal with node transforms applied before asset conversion.
 - Offline GLB-to-KMSH converter. KMSH stores local-space positions, normals, UV coordinates, 16-bit indices and per-part pivots.
 - Automatic separation of the supplied merged Tire mesh into `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and `Wheel_RR`.
-- Native XSDK indexed-mesh rendering, depth testing, directional lighting and a third-person chase camera.
+- Native XSDK indexed-mesh rendering, a directional sun, per-pixel diffuse/specular response, Fresnel-weighted analytic environment reflections, and a damped third-person chase camera.
+- On-screen FPS sampling from the Xbox system clock and frame-time-based physics stepping.
+- Continuous three-sphere chassis sweeps against track barrier triangles.
 - Procedural oval test circuit, generated as a triangle mesh.
 - Vertical triangle queries against the same rendered road/ground mesh for each suspension corner, plus a chassis floor guard.
 - Triangle-mesh safety rails around both road edges, tested with a swept-sphere time-of-impact query to prevent high-speed tunnelling.
 - Host-side vehicle, track-collision and asset-conversion checks.
 
-The first renderer currently uses per-material lighting tints. The original GLB and its embedded images remain preserved as source assets; runtime PNG/PBR texture upload and material-map sampling are a later visual milestone.
+The current renderer uses a directional sun and an analytic sky/ground reflection environment. Reflections include the sky gradient and a reflected sun highlight, but do not yet sample the actual track or scenery; full cubemap/scene reflections and original GLB texture/PBR map upload remain future visual milestones.
 
 ## Controls
 
@@ -74,13 +76,13 @@ Build artifacts:
 ## Known limitations
 
 - The current circuit is a procedural oval test track, not a final recreation of Monza.
-- Triangle collision covers wheel/ground height sampling and continuous swept-sphere collision against the oval's inner/outer safety rails. This is not yet a general-purpose arbitrary-scene rigid-body solver; other obstacles still need triangle colliders.
-- The model is rendered with material tints; embedded GLB textures are not yet sampled by the runtime renderer.
+- Triangle collision covers wheel/ground height sampling and continuous three-sphere chassis sweeps against the oval's inner/outer safety rails. This is not yet a general-purpose arbitrary-scene rigid-body solver; imported scenery and movable vehicles still need triangle colliders.
+- The model's forward axis is corrected during GLB conversion. The renderer currently uses analytic environment reflections rather than reflections of the actual track geometry; GLB textures are not yet sampled at runtime.
 - The game has not yet been verified on a physical RGH/JTAG console. A successful CI build proves compilation and XEX packaging, not actual console execution or performance.
 
 ## Next milestones
 
-1. Verify the model and wheel orientation on Xenia and a physical RGH console; tune scale and camera.
+1. Verify the corrected forward direction, damped camera and FPS counter on a physical RGH console; tune scale and camera lag.
 2. Extend triangle-mesh collision to imported Monza scenery, curbs and independent barriers, then tune impact damage and rollover response.
 3. Add model texture conversion/upload and correct GLB material appearance.
 4. Tune the four independent suspension corners, weight transfer, combined-slip tyre forces and wheel contact against detailed track geometry.
