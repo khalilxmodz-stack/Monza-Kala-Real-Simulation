@@ -8,7 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "bmw_e30_asset.h"
+#include "buggy_asset.h"
+#include "ahvenisto_asset.h"
+#include "skybox_asset.h"
+#include "car_textures_asset.h"
+#include "map_textures_asset.h"
 #include "monza_kala_shaders.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
@@ -17,6 +21,7 @@
 #include "xsdk/shader.h"
 #include "xsdk/splash.h"
 #include "xsdk/text.h"
+#include "xsdk/texture.h"
 
 enum {
     PRESENT_BUFFERS = 2,
@@ -32,11 +37,19 @@ typedef struct {
 typedef struct {
     XsdkShader vertex;
     XsdkShader pixel;
+    XsdkShader sky_vertex;
+    XsdkShader sky_pixel;
     XsdkDepthStencilState depth;
+    XsdkDepthStencilState sky_depth;
     XsdkRasterState raster;
     KixGpuModel car;
-    KixGpuMesh road;
-    KixGpuMesh ground;
+    KixGpuModel track;
+    KixGpuMesh sky;
+    XsdkTexture sky_texture;
+    XsdkTexture car_textures[MONZA_CAR_TEXTURE_IMAGE_COUNT];
+    XsdkTexture map_textures[MONZA_MAP_TEXTURE_IMAGE_COUNT];
+    XsdkSamplerState sampler;
+    XsdkSamplerState sky_sampler;
 } Renderer;
 
 typedef struct {
@@ -47,11 +60,11 @@ typedef struct {
     float z;
 } ChaseCameraState;
 
-/* GLSL location 0 maps to POSITION and location 1 maps to COLOR in XSDK.
-   The second stream element contains normal vectors, stored in the COLOR semantic slot. */
+/* POSITION, normal (COLOR semantic) and UV are shared by all rendered meshes. */
 static const XsdkVertexElement vertex_layout[] = {
     { .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
     { .usage = XSDK_USAGE_COLOR, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 12 },
+    { .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = 24 },
 };
 
 static float clampf_local(float value, float minimum, float maximum)
@@ -177,7 +190,13 @@ static Mat4 matrix_look_at(
     normalize3(forward);
     cross3(world_up, forward, side);
     normalize3(side);
+    if (dot3(side, side) < 0.00001f) {
+        side[0] = 1.0f;
+        side[1] = 0.0f;
+        side[2] = 0.0f;
+    }
     cross3(forward, side, up);
+    normalize3(up);
 
     const Mat4 result = { {
         side[0], up[0], -forward[0], 0,
@@ -192,7 +211,7 @@ static Mat4 matrix_perspective(float aspect)
 {
     const float field_of_view = 0.92f;
     const float near_plane = 0.15f;
-    const float far_plane = 280.0f;
+    const float far_plane = 500.0f;
     const float scale = 1.0f / tanf(field_of_view * 0.5f);
     const float depth_scale = far_plane / (near_plane - far_plane);
     const Mat4 result = { {
@@ -217,25 +236,44 @@ static Mat4 chase_camera(
     float dt,
     float eye_position[3])
 {
+    dt = clampf_local(dt, 1.0f / 240.0f, 0.05f);
+    const float speed_m_s = car->speed_kmh / 3.6f;
+    const float follow_distance = 8.0f + clampf_local(speed_m_s * 0.045f, 0.0f, 2.0f);
+    const float follow_height = 3.0f + clampf_local(speed_m_s * 0.018f, 0.0f, 0.55f);
+
     if (!camera->initialized) {
         camera->yaw = car->yaw_rad;
-        camera->x = car->x_m - sinf(camera->yaw) * 8.2f;
-        camera->y = car->body_height_m + 2.85f;
-        camera->z = car->z_m - cosf(camera->yaw) * 8.2f;
+        camera->x = car->x_m - sinf(camera->yaw) * follow_distance;
+        camera->y = car->body_height_m + follow_height;
+        camera->z = car->z_m - cosf(camera->yaw) * follow_distance;
         camera->initialized = true;
     }
 
-    /* The view rotates behind the car with inertia, so steering does not spin the horizon instantly. */
-    const float yaw_blend = 1.0f - expf(-3.2f * dt);
-    camera->yaw += angle_delta(camera->yaw, car->yaw_rad) * yaw_blend;
+    /* Bound angular motion and recover cleanly after large position/yaw discontinuities. */
+    const float yaw_error = angle_delta(camera->yaw, car->yaw_rad);
+    if (fabsf(yaw_error) > 2.45f) {
+        camera->yaw = car->yaw_rad;
+    } else {
+        const float yaw_blend = 1.0f - expf(-5.0f * dt);
+        camera->yaw += clampf_local(yaw_error * yaw_blend, -2.4f * dt, 2.4f * dt);
+    }
 
-    const float desired_x = car->x_m - sinf(camera->yaw) * 8.2f;
-    const float desired_y = car->body_height_m + 2.85f;
-    const float desired_z = car->z_m - cosf(camera->yaw) * 8.2f;
-    const float position_blend = 1.0f - expf(-4.4f * dt);
-    camera->x += (desired_x - camera->x) * position_blend;
-    camera->y += (desired_y - camera->y) * position_blend;
-    camera->z += (desired_z - camera->z) * position_blend;
+    const float desired_x = car->x_m - sinf(camera->yaw) * follow_distance;
+    const float desired_y = car->body_height_m + follow_height;
+    const float desired_z = car->z_m - cosf(camera->yaw) * follow_distance;
+    const float error_x = desired_x - camera->x;
+    const float error_y = desired_y - camera->y;
+    const float error_z = desired_z - camera->z;
+    if (error_x * error_x + error_y * error_y + error_z * error_z > 144.0f) {
+        camera->x = desired_x;
+        camera->y = desired_y;
+        camera->z = desired_z;
+    } else {
+        const float position_blend = 1.0f - expf(-6.0f * dt);
+        camera->x += error_x * position_blend;
+        camera->y += error_y * position_blend;
+        camera->z += error_z * position_blend;
+    }
 
     eye_position[0] = camera->x;
     eye_position[1] = camera->y;
@@ -280,9 +318,9 @@ static void draw_car(
     body_model = matrix_multiply(&body_model, &body_pitch);
     body_model = matrix_multiply(&body_model, &body_roll);
     /* Alpha stores the material's environment-reflection strength for the pixel shader. */
-    static const float body_tint[4] = { 0.72f, 0.78f, 0.86f, 0.90f };
-    static const float glass_tint[4] = { 0.10f, 0.19f, 0.24f, 0.58f };
-    static const float tire_tint[4] = { 0.025f, 0.030f, 0.035f, 0.04f };
+    static const float body_tint[4] = { -1.0f, 1.0f, 1.0f, 0.90f };
+    static const float glass_tint[4] = { -1.0f, 1.0f, 1.0f, 0.58f };
+    static const float tire_tint[4] = { -1.0f, 1.0f, 1.0f, 0.04f };
 
     for (uint32_t i = 0; i < renderer->car.part_count; ++i) {
         const KixGpuMesh *part = &renderer->car.parts[i];
@@ -315,10 +353,25 @@ static void draw_car(
             const Mat4 spin =
                 matrix_rotate_x(car->wheels[wheel_index].rotation_rad);
             wheel_model = matrix_multiply(&wheel_model, &spin);
+            uint32_t image = part->material_id < MONZA_CAR_MATERIAL_COUNT
+                ? monza_car_material_image[part->material_id] : 0u;
+            if (image >= MONZA_CAR_TEXTURE_IMAGE_COUNT) {
+                image = 0u;
+            }
+            xsdk_gpu_set_texture(
+                2u, &renderer->car_textures[image], &renderer->sampler);
             draw_mesh(part, view_projection, &wheel_model, tire_tint);
         } else {
-            const float *tint =
-                strncmp(part->name, "Glass", 5) == 0 ? glass_tint : body_tint;
+            uint32_t image = part->material_id < MONZA_CAR_MATERIAL_COUNT
+                ? monza_car_material_image[part->material_id] : MONZA_CAR_TEXTURE_IMAGE_COUNT;
+            if (image >= MONZA_CAR_TEXTURE_IMAGE_COUNT) {
+                image = 0u;
+            }
+            xsdk_gpu_set_texture(
+                2u, &renderer->car_textures[image], &renderer->sampler);
+            const float *tint = part->material_id == 4u ? tire_tint
+                : (part->material_id == 2u || part->material_id == 3u
+                    ? glass_tint : body_tint);
             draw_mesh(part, view_projection, &body_model, tint);
         }
     }
@@ -333,7 +386,7 @@ static void build_hud(
 {
     (void)snprintf(
         buffer, capacity,
-        "MONZA KALA / BMW E30 1985\n"
+        "MONZA KALA / AHVENISTO BUGGY\n"
         "SPEED %5.1f KM/H   GEAR %d   RPM %.0f   FPS %4.1f\n"
         "THROTTLE %3.0f%%  BRAKE %3.0f%%  HANDBRAKE %s\n"
         "LEFT STICK: STEER  RT: ACCEL  LT: BRAKE  A: HANDBRAKE  BACK: EXIT",
@@ -346,7 +399,25 @@ static void build_hud(
         input->handbrake > 0.5f ? "ON" : "OFF");
 }
 
-static bool renderer_init(Renderer *renderer, const MonzaTrack *track)
+static bool upload_rgba_texture(
+    XsdkTexture *texture,
+    uint32_t width,
+    uint32_t height,
+    const uint8_t *rgba)
+{
+    if (rgba == NULL || width == 0u || height == 0u) {
+        return false;
+    }
+    NTSTATUS status = xsdk_texture_create(
+        texture, XSDK_FORMAT_R8G8B8A8, width, height, 1u, true);
+    if (!NT_SUCCESS(status)) {
+        return false;
+    }
+    xsdk_texture_upload(texture, 0u, rgba, width * 4u);
+    return true;
+}
+
+static bool renderer_init(Renderer *renderer)
 {
     memset(renderer, 0, sizeof(*renderer));
 
@@ -357,9 +428,22 @@ static bool renderer_init(Renderer *renderer, const MonzaTrack *track)
             &renderer->pixel, car_frag.container, car_frag.container_bytes);
     }
     if (NT_SUCCESS(status)) {
+        status = xsdk_shader_load(
+            &renderer->sky_vertex, sky_vert.container, sky_vert.container_bytes);
+    }
+    if (NT_SUCCESS(status)) {
+        status = xsdk_shader_load(
+            &renderer->sky_pixel, sky_frag.container, sky_frag.container_bytes);
+    }
+    if (NT_SUCCESS(status)) {
         status = xsdk_shader_set_vertex_layout(
-            &renderer->vertex,
-            vertex_layout,
+            &renderer->vertex, vertex_layout,
+            sizeof(vertex_layout) / sizeof(vertex_layout[0]),
+            (const uint32_t[]){ sizeof(KixMeshVertex) });
+    }
+    if (NT_SUCCESS(status)) {
+        status = xsdk_shader_set_vertex_layout(
+            &renderer->sky_vertex, vertex_layout,
             sizeof(vertex_layout) / sizeof(vertex_layout[0]),
             (const uint32_t[]){ sizeof(KixMeshVertex) });
     }
@@ -375,6 +459,12 @@ static bool renderer_init(Renderer *renderer, const MonzaTrack *track)
         .depth_compare = XSDK_COMPARE_LESS_EQUAL
     };
     xsdk_gpu_depth_stencil_state(&renderer->depth, &depth);
+    const XsdkDepthStencil sky_depth = {
+        .depth_test = false,
+        .depth_write = false,
+        .depth_compare = XSDK_COMPARE_ALWAYS
+    };
+    xsdk_gpu_depth_stencil_state(&renderer->sky_depth, &sky_depth);
 
     const XsdkRaster raster = {
         .cull = XSDK_CULL_NONE,
@@ -383,41 +473,133 @@ static bool renderer_init(Renderer *renderer, const MonzaTrack *track)
     xsdk_gpu_raster_state(&renderer->raster, &raster);
 
     if (!kix_model_load_kmesh(
-            &renderer->car,
-            monza_bmw_e30_kmesh,
-            monza_bmw_e30_kmesh_size)) {
-        xsdk_log_write("monza: KMSH model loading failed");
+            &renderer->car, monza_buggy_kmesh, monza_buggy_kmesh_size)) {
+        xsdk_log_write("monza: skinned buggy KMSH load failed");
+        return false;
+    }
+    if (!kix_model_load_kmesh(
+            &renderer->track, monza_ahvenisto_kmesh, monza_ahvenisto_kmesh_size)) {
+        xsdk_log_write("monza: Ahvenisto KMSH load failed");
         return false;
     }
 
+    static const KixMeshVertex sky_vertices[4] = {
+        { { -1.0f, -1.0f, 0.999f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f } },
+        { { -1.0f,  1.0f, 0.999f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f } },
+        { {  1.0f, -1.0f, 0.999f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f } },
+        { {  1.0f,  1.0f, 0.999f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f } }
+    };
+    static const uint16_t sky_indices[6] = { 0u, 1u, 2u, 2u, 1u, 3u };
     if (!kix_gpu_mesh_create(
-            &renderer->road,
-            track->road_vertices,
-            MONZA_TRACK_SEGMENTS * 2u,
-            track->road_indices,
-            MONZA_TRACK_SEGMENTS * 6u)) {
-        xsdk_log_write("monza: road mesh allocation failed");
+            &renderer->sky, sky_vertices, 4u, sky_indices, 6u)) {
+        xsdk_log_write("monza: sky quad allocation failed");
         return false;
     }
 
-    if (!kix_gpu_mesh_create(
-            &renderer->ground,
-            track->ground_vertices,
-            4u,
-            track->ground_indices,
-            6u)) {
-        xsdk_log_write("monza: ground mesh allocation failed");
+    if (!upload_rgba_texture(
+            &renderer->sky_texture, MONZA_SKYBOX_WIDTH,
+            MONZA_SKYBOX_HEIGHT, monza_skybox_rgba)) {
+        xsdk_log_write("monza: sky texture upload failed");
         return false;
+    }
+
+    const XsdkSampler sampler = {
+        .mag_filter = XSDK_FILTER_LINEAR,
+        .min_filter = XSDK_FILTER_LINEAR,
+        .mip_filter = XSDK_FILTER_POINT,
+        .address_u = XSDK_ADDRESS_CLAMP,
+        .address_v = XSDK_ADDRESS_CLAMP,
+        .lod_bias = 0.0f,
+        .max_anisotropy = 1u,
+        .min_level = 0u,
+        .level_count = 1u,
+        .address_w = XSDK_ADDRESS_CLAMP,
+        .border = XSDK_BORDER_BLACK
+    };
+    xsdk_texture_sampler_state(&renderer->sampler, &sampler);
+    xsdk_texture_sampler_state(&renderer->sky_sampler, &sampler);
+
+    for (uint32_t i = 0; i < MONZA_CAR_TEXTURE_IMAGE_COUNT; ++i) {
+        if (!upload_rgba_texture(
+                &renderer->car_textures[i],
+                monza_car_texture_width[i],
+                monza_car_texture_height[i],
+                monza_car_texture_pixels[i])) {
+            xsdk_log_write("monza: car texture %u upload failed", (unsigned)i);
+            return false;
+        }
+    }
+    for (uint32_t i = 0; i < MONZA_MAP_TEXTURE_IMAGE_COUNT; ++i) {
+        if (!upload_rgba_texture(
+                &renderer->map_textures[i],
+                monza_map_texture_width[i],
+                monza_map_texture_height[i],
+                monza_map_texture_pixels[i])) {
+            xsdk_log_write("monza: map texture %u upload failed", (unsigned)i);
+            return false;
+        }
     }
 
     return true;
 }
 
+static void draw_sky(const Renderer *renderer)
+{
+    xsdk_gpu_set_depth_stencil(&renderer->sky_depth);
+    xsdk_gpu_set_raster(&renderer->raster);
+    xsdk_gpu_set_shaders(&renderer->sky_vertex, &renderer->sky_pixel);
+    xsdk_built_shader_set_literals(&sky_vert);
+    xsdk_built_shader_set_literals(&sky_frag);
+    xsdk_gpu_set_texture(1u, &renderer->sky_texture, &renderer->sky_sampler);
+    kix_gpu_mesh_draw(&renderer->sky);
+}
+
+static void draw_track(
+    const Renderer *renderer,
+    const Mat4 *view_projection)
+{
+    static const float map_tint[4] = { -1.0f, 1.0f, 1.0f, 0.025f };
+    static const Mat4 world = { {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    } };
+    for (uint32_t i = 0; i < renderer->track.part_count; ++i) {
+        const KixGpuMesh *part = &renderer->track.parts[i];
+        uint32_t material = part->material_id;
+        if (material >= MONZA_MAP_MATERIAL_COUNT) {
+            material = 0u;
+        }
+        uint32_t image = monza_map_material_image[material];
+        if (image >= MONZA_MAP_TEXTURE_IMAGE_COUNT) {
+            image = 0u;
+        }
+        xsdk_gpu_set_texture(2u, &renderer->map_textures[image], &renderer->sampler);
+        draw_mesh(part, view_projection, &world, map_tint);
+    }
+}
+
 static void renderer_destroy(Renderer *renderer)
 {
-    kix_gpu_mesh_destroy(&renderer->ground);
-    kix_gpu_mesh_destroy(&renderer->road);
+    for (uint32_t i = 0; i < MONZA_MAP_TEXTURE_IMAGE_COUNT; ++i) {
+        if (renderer->map_textures[i].texels != NULL) {
+            xsdk_texture_free(&renderer->map_textures[i]);
+        }
+    }
+    for (uint32_t i = 0; i < MONZA_CAR_TEXTURE_IMAGE_COUNT; ++i) {
+        if (renderer->car_textures[i].texels != NULL) {
+            xsdk_texture_free(&renderer->car_textures[i]);
+        }
+    }
+    if (renderer->sky_texture.texels != NULL) {
+        xsdk_texture_free(&renderer->sky_texture);
+    }
+    kix_gpu_mesh_destroy(&renderer->sky);
+    kix_model_destroy(&renderer->track);
     kix_model_destroy(&renderer->car);
+    xsdk_shader_free(&renderer->sky_pixel);
+    xsdk_shader_free(&renderer->sky_vertex);
     xsdk_shader_free(&renderer->pixel);
     xsdk_shader_free(&renderer->vertex);
 }
@@ -445,10 +627,14 @@ int main(void)
 
     kix_vehicle_default_config(&config);
     kix_vehicle_reset(&car, &config);
-    car.x_m = 66.0f;
-    car.z_m = 0.0f;
     monza_track_build(&track);
-    xsdk_log_write("monza: booting 3D BMW E30 track prototype");
+    if (monza_track_spawn(&track, &car.x_m, &car.z_m)) {
+        const float spawn_height = monza_track_height_at(car.x_m, car.z_m, &track);
+        if (isfinite(spawn_height) && spawn_height > -1.0f) {
+            car.body_height_m = spawn_height + 0.82f;
+        }
+    }
+    xsdk_log_write("monza: booting skinned buggy on Ahvenisto track");
 
     NTSTATUS status = xsdk_splash_show(900);
     if (!NT_SUCCESS(status)) {
@@ -461,7 +647,7 @@ int main(void)
     }
     gpu_open = true;
 
-    if (!renderer_init(&renderer, &track)) {
+    if (!renderer_init(&renderer)) {
         goto cleanup;
     }
 
@@ -479,8 +665,9 @@ int main(void)
     present_open = true;
 
     xsdk_log_write(
-        "monza: display %ux%u; model parts %u",
-        (unsigned)width, (unsigned)height, (unsigned)renderer.car.part_count);
+        "monza: display %ux%u; buggy parts %u; track parts %u",
+        (unsigned)width, (unsigned)height,
+        (unsigned)renderer.car.part_count, (unsigned)renderer.track.part_count);
     KeQuerySystemTime(&fps_window_start);
     previous_frame_time = fps_window_start;
 
@@ -512,23 +699,17 @@ int main(void)
         float camera_position[3];
         const Mat4 view_projection = chase_camera(
             &camera, &car, width, height, frame_dt, camera_position);
-        static const Mat4 world = { {
-            1, 0, 0, 0,
-            0, 1, 0, 0,
-            0, 0, 1, 0,
-            0, 0, 0, 1
-        } };
-        static const float grass_tint[4] = { 0.11f, 0.28f, 0.15f, 0.015f };
-        static const float road_tint[4] = { 0.16f, 0.17f, 0.19f, 0.13f };
-        static const float sun_direction[3] = { -0.35f, 0.82f, 0.44f };
-        static const float sun_color[3] = { 1.18f, 1.08f, 0.92f };
+        static const float sun_direction[3] = { -0.42f, 0.86f, 0.30f };
+        static const float sun_color[3] = { 1.28f, 1.16f, 0.98f };
 
         xsdk_gpu_set_target(width, height);
+        draw_sky(&renderer);
         xsdk_gpu_set_depth_stencil(&renderer.depth);
         xsdk_gpu_set_raster(&renderer.raster);
         xsdk_gpu_set_shaders(&renderer.vertex, &renderer.pixel);
         xsdk_built_shader_set_literals(&car_vert);
         xsdk_built_shader_set_literals(&car_frag);
+        xsdk_gpu_set_texture(1u, &renderer.sky_texture, &renderer.sky_sampler);
 
         const float lighting_constants[12] = {
             camera_position[0], camera_position[1], camera_position[2], 1.0f,
@@ -538,8 +719,7 @@ int main(void)
         xsdk_gpu_set_pixel_constants(
             CAR_FRAG_PUSH, lighting_constants, CAR_FRAG_PUSH_REGISTERS);
 
-        draw_mesh(&renderer.ground, &view_projection, &world, grass_tint);
-        draw_mesh(&renderer.road, &view_projection, &world, road_tint);
+        draw_track(&renderer, &view_projection);
         draw_car(&renderer, &car, &config, &view_projection);
 
         build_hud(hud, sizeof(hud), &car, &controls, fps);

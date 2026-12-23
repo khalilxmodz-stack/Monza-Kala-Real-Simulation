@@ -8,6 +8,7 @@
 #define KMSH_HEADER_BYTES 12u
 #define KMSH_PART_BYTES 60u
 #define KMSH_VERTEX_BYTES 32u
+#define KMSH_DRAW_INDEX_LIMIT 65532u
 
 static uint16_t read_u16_le(const uint8_t *p)
 {
@@ -54,16 +55,27 @@ bool kix_gpu_mesh_create(
     uint32_t index_count)
 {
     if (mesh == NULL || vertices == NULL || indices == NULL
-        || vertex_count == 0 || index_count == 0 || index_count > 65535u) {
+        || vertex_count == 0 || vertex_count > 65535u
+        || index_count == 0 || index_count % 3u != 0u) {
         return false;
+    }
+
+    const uint64_t vertex_size = (uint64_t)vertex_count * sizeof(KixMeshVertex);
+    const uint64_t index_size = (uint64_t)index_count * sizeof(uint16_t);
+    if (vertex_size > UINT32_MAX || index_size > UINT32_MAX - 3u) {
+        return false;
+    }
+    for (uint32_t i = 0; i < index_count; ++i) {
+        if (indices[i] >= vertex_count) {
+            return false;
+        }
     }
 
     memset(mesh, 0, sizeof(*mesh));
     mesh->vertex_count = vertex_count;
     mesh->index_count = index_count;
-    mesh->vertex_bytes = vertex_count * (uint32_t)sizeof(KixMeshVertex);
-    mesh->index_bytes =
-        (index_count * (uint32_t)sizeof(uint16_t) + 3u) & ~3u;
+    mesh->vertex_bytes = (uint32_t)vertex_size;
+    mesh->index_bytes = ((uint32_t)index_size + 3u) & ~3u;
 
     mesh->vertex_memory = xsdk_gpu_alloc(mesh->vertex_bytes);
     mesh->index_memory = xsdk_gpu_alloc(mesh->index_bytes);
@@ -78,7 +90,7 @@ bool kix_gpu_mesh_create(
         return false;
     }
 
-    memcpy(padded_indices, indices, index_count * sizeof(uint16_t));
+    memcpy(padded_indices, indices, (size_t)index_size);
     gpu_write(mesh->vertex_memory, vertices, mesh->vertex_bytes);
     gpu_write(mesh->index_memory, padded_indices, mesh->index_bytes);
     free(padded_indices);
@@ -108,11 +120,23 @@ void kix_gpu_mesh_draw(const KixGpuMesh *mesh)
 
     xsdk_gpu_set_vertices(
         0, xsdk_gpu_address(mesh->vertex_memory), mesh->vertex_bytes);
-    xsdk_gpu_draw_indexed(
-        XSDK_PRIMITIVE_TRIANGLE_LIST,
-        xsdk_gpu_address(mesh->index_memory),
-        mesh->index_count,
-        false);
+    const uint32_t index_address = xsdk_gpu_address(mesh->index_memory);
+    for (uint32_t first = 0; first < mesh->index_count;) {
+        uint32_t count = mesh->index_count - first;
+        if (count > KMSH_DRAW_INDEX_LIMIT) {
+            count = KMSH_DRAW_INDEX_LIMIT;
+        }
+        count -= count % 3u;
+        if (count == 0u) {
+            return;
+        }
+        xsdk_gpu_draw_indexed(
+            XSDK_PRIMITIVE_TRIANGLE_LIST,
+            index_address + first * (uint32_t)sizeof(uint16_t),
+            count,
+            false);
+        first += count;
+    }
 }
 
 bool kix_model_load_kmesh(
@@ -146,9 +170,10 @@ bool kix_model_load_kmesh(
         const uint32_t vertex_bytes = read_u32_le(header + 36);
         const uint32_t index_bytes = read_u32_le(header + 40);
 
-        if (vertex_count == 0 || index_count == 0 || index_count > 65535u
+        if (vertex_count == 0 || vertex_count > 65535u
+            || index_count == 0 || index_count % 3u != 0u
             || vertex_bytes != vertex_count * KMSH_VERTEX_BYTES
-            || index_bytes != index_count * 2u
+            || (uint64_t)index_bytes != (uint64_t)index_count * 2u
             || vertex_offset > size || vertex_bytes > size - vertex_offset
             || index_offset > size || index_bytes > size - index_offset) {
             goto fail;
@@ -157,7 +182,7 @@ bool kix_model_load_kmesh(
         KixMeshVertex *vertices =
             (KixMeshVertex *)malloc(vertex_count * sizeof(KixMeshVertex));
         uint16_t *indices =
-            (uint16_t *)malloc(index_count * sizeof(uint16_t));
+            (uint16_t *)malloc((size_t)index_count * sizeof(uint16_t));
         if (vertices == NULL || indices == NULL) {
             free(vertices);
             free(indices);
@@ -176,8 +201,18 @@ bool kix_model_load_kmesh(
             memcpy(vertices[i].uv, values + 6, 2u * sizeof(float));
         }
 
+        bool indices_valid = true;
         for (uint32_t i = 0; i < index_count; ++i) {
             indices[i] = read_u16_le(data + index_offset + i * 2u);
+            if (indices[i] >= vertex_count) {
+                indices_valid = false;
+                break;
+            }
+        }
+        if (!indices_valid) {
+            free(vertices);
+            free(indices);
+            goto fail;
         }
 
         KixGpuMesh *part = &model->parts[part_index];

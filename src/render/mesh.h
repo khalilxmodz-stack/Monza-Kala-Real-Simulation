@@ -8,7 +8,7 @@ typedef struct {
     char name[16]; uint32_t material_id,vertex_count,index_count,vertex_bytes,index_bytes;
     float pivot[3]; volatile uint32_t *vertex_memory,*index_memory;
 } KixGpuMesh;
-#define KIX_MODEL_MAX_PARTS 12
+#define KIX_MODEL_MAX_PARTS 16
 typedef struct { KixGpuMesh parts[KIX_MODEL_MAX_PARTS]; uint32_t part_count; } KixGpuModel;
 bool kix_gpu_mesh_create(KixGpuMesh*,const KixMeshVertex*,uint32_t,const uint16_t*,uint32_t);
 void kix_gpu_mesh_destroy(KixGpuMesh*);

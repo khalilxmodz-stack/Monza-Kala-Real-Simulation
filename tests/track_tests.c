@@ -11,8 +11,7 @@ static void check(const char *name, int ok)
 {
     ++checks;
     printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok)
-        ++failures;
+    if (!ok) ++failures;
 }
 
 int main(void)
@@ -20,49 +19,45 @@ int main(void)
     MonzaTrack track;
     monza_track_build(&track);
 
-    const float road = monza_track_height_at(66.0f, 0.0f, &track);
-    const float inside = monza_track_height_at(0.0f, 0.0f, &track);
-    const float grass = monza_track_height_at(80.0f, 0.0f, &track);
-    const float outside = monza_track_height_at(180.0f, 0.0f, &track);
+    float spawn_x = 0.0f;
+    float spawn_z = 0.0f;
+    const bool has_spawn = monza_track_spawn(&track, &spawn_x, &spawn_z);
+    const float spawn_height = has_spawn
+        ? monza_track_height_at(spawn_x, spawn_z, &track) : -2.0f;
+    const float outside = monza_track_height_at(
+        track.max_x + 8.0f, spawn_z, &track);
 
-    check(
-        "96 road segments form a closed indexed mesh",
-        track.road_indices[MONZA_TRACK_SEGMENTS * 6u - 1u] < MONZA_TRACK_SEGMENTS * 2u);
-    check(
-        "triangle query hits road surface",
-        isfinite(road) && road > -0.05f && road < 0.15f);
-    check("triangle query hits infield ground", fabsf(inside + 0.35f) < 0.001f);
-    check("triangle query hits grass outside asphalt", fabsf(grass + 0.35f) < 0.001f);
-    check("outside the ground mesh returns no invented floor", outside < -1.0f);
-    check(
-        "outer and inner safety rails are built from 384 collision triangles",
-        track.barrier_triangle_count == MONZA_TRACK_COLLISION_TRIANGLES);
-    check(
-        "barrier triangles use initialized neighbouring road vertices",
-        track.barriers[0].a[0] > 70.0f && track.barriers[0].b[0] > 70.0f);
+    check("new Ahvenisto map builds a valid collision grid", track.cell_x > 0.0f
+        && track.cell_z > 0.0f && track.max_x > track.min_x
+        && track.max_z > track.min_z);
+    check("map provides a valid vehicle spawn location",
+        has_spawn && isfinite(spawn_x) && isfinite(spawn_z));
+    check("heightfield returns finite terrain height at spawn",
+        has_spawn && isfinite(spawn_height) && spawn_height > -1.0f);
+    check("outside the scanned terrain returns no invented floor", outside < -1.0f);
 
     float hit = 1.0f;
     float nx = 0.0f;
     float nz = 0.0f;
     float penetration = 0.0f;
+    const float wall = track.max_x - 0.92f;
     const bool wall_hit = monza_track_sweep_sphere(
-        66.0f, 0.0f, 82.0f, 0.0f, 0.82f, 0.92f,
-        &track, &hit, &nx, &nz, &penetration);
-    check(
-        "swept sphere detects a wall crossing at high speed",
-        wall_hit && hit > 0.0f && hit < 1.0f && nx < -0.8f && fabsf(nz) < 0.2f);
-    check(
-        "swept wall collision does not report penetration from a safe starting point",
-        wall_hit && penetration < 0.001f);
+        wall - 1.0f, spawn_z, wall + 2.0f, spawn_z,
+        spawn_height + 0.82f, 0.92f, &track,
+        &hit, &nx, &nz, &penetration);
+    check("swept chassis sphere stops at the map boundary",
+        wall_hit && hit > 0.0f && hit < 1.0f && nx < -0.9f
+            && fabsf(nz) < 0.1f && penetration < 0.001f);
 
     hit = 1.0f;
     nx = 0.0f;
     nz = 0.0f;
     penetration = 0.0f;
-    const bool clear_path = monza_track_sweep_sphere(
-        66.0f, 0.0f, 66.0f, 3.0f, 0.82f, 0.92f,
-        &track, &hit, &nx, &nz, &penetration);
-    check("normal driving inside the lane does not hit a rail", !clear_path);
+    const bool safe_path = monza_track_sweep_sphere(
+        spawn_x, spawn_z, spawn_x + 1.0f, spawn_z + 0.5f,
+        spawn_height + 0.82f, 0.72f, &track,
+        &hit, &nx, &nz, &penetration);
+    check("normal movement inside the track is not blocked", !safe_path);
 
     printf("track checks: %d passed, %d failed\n", checks - failures, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -20,6 +20,14 @@ static float no_ground(float world_x, float world_z, void *user)
     return -2.0f;
 }
 
+static float raised_ground(float world_x, float world_z, void *user)
+{
+    (void)world_x;
+    (void)world_z;
+    (void)user;
+    return 4.5f;
+}
+
 static bool test_wall_sweep(
     float from_x, float from_z,
     float to_x, float to_z,
@@ -163,7 +171,7 @@ int main(void)
         wall.calls >= 18);
     check(
         "front bumper cannot tunnel through the swept wall",
-        impact_car.z_m + 1.20f + 0.72f < wall.wall_z + 0.10f);
+        impact_car.z_m + 1.78f + 0.84f < wall.wall_z + 0.10f);
     check(
         "impact removes forward momentum",
         impact_car.velocity_forward_m_s < 60.0f);

@@ -63,38 +63,39 @@ void kix_vehicle_default_config(KixVehicleConfig *config)
     if (config == NULL) return;
     memset(config, 0, sizeof(*config));
 
-    config->mass_kg = 1320.0f;
-    config->wheelbase_m = 2.57f;
-    config->front_track_m = 1.42f;
-    config->rear_track_m = 1.42f;
-    config->tire_radius_m = 0.315f;
-    config->wheel_inertia = 1.25f;
+    /* Tuned around the larger, scaled off-road buggy that replaces the E30. */
+    config->mass_kg = 1480.0f;
+    config->wheelbase_m = 3.28f;
+    config->front_track_m = 2.55f;
+    config->rear_track_m = 2.55f;
+    config->tire_radius_m = 0.40f;
+    config->wheel_inertia = 1.80f;
 
-    config->suspension_rest_m = 0.33f;
-    config->spring_rate_n_m = 31000.0f;
-    config->damper_n_s_m = 3600.0f;
+    config->suspension_rest_m = 0.42f;
+    config->spring_rate_n_m = 38000.0f;
+    config->damper_n_s_m = 4300.0f;
     config->suspension_static_compression_m = config->suspension_rest_m
         - ((0.82f - 0.15f) - config->tire_radius_m);
-    config->center_of_gravity_height_m = 0.52f;
-    config->front_weight_fraction = 0.53f;
-    config->suspension_max_compression_m = 0.18f;
-    config->suspension_max_droop_m = 0.12f;
+    config->center_of_gravity_height_m = 0.68f;
+    config->front_weight_fraction = 0.50f;
+    config->suspension_max_compression_m = 0.22f;
+    config->suspension_max_droop_m = 0.18f;
 
-    config->engine_peak_torque_nm = 210.0f;
+    config->engine_peak_torque_nm = 280.0f;
     config->engine_idle_rpm = 900.0f;
-    config->engine_redline_rpm = 6500.0f;
-    config->shift_up_rpm = 6100.0f;
-    config->shift_down_rpm = 1900.0f;
-    config->final_drive = 3.91f;
+    config->engine_redline_rpm = 6200.0f;
+    config->shift_up_rpm = 5800.0f;
+    config->shift_down_rpm = 1800.0f;
+    config->final_drive = 4.10f;
     config->drivetrain_efficiency = 0.88f;
-    config->max_brake_torque_nm = 1850.0f;
+    config->max_brake_torque_nm = 2400.0f;
 
-    config->tire_mu = 1.08f;
-    config->tire_longitudinal_stiffness = 22000.0f;
-    config->tire_lateral_stiffness = 42000.0f;
-    config->rolling_resistance = 0.014f;
-    config->drag_area_m2 = 0.67f;
-    config->max_steer_rad = 0.58f;
+    config->tire_mu = 1.16f;
+    config->tire_longitudinal_stiffness = 26000.0f;
+    config->tire_lateral_stiffness = 39000.0f;
+    config->rolling_resistance = 0.018f;
+    config->drag_area_m2 = 0.92f;
+    config->max_steer_rad = 0.52f;
     config->gravity_m_s2 = 9.81f;
 
     config->gear_ratios[0] = 3.42f;
@@ -429,7 +430,7 @@ static void step_subframe(
 
     if (sweep_sphere != NULL) {
         /* Three overlapping swept spheres approximate the full chassis length, not just its centre. */
-        static const float body_offsets[3] = { -1.20f, 0.0f, 1.20f };
+        static const float body_offsets[3] = { -1.78f, 0.0f, 1.78f };
         const float previous_yaw = state->yaw_rad - state->yaw_rate_rad_s * dt;
         const float previous_sine = sinf(previous_yaw);
         const float previous_cosine = cosf(previous_yaw);
@@ -453,7 +454,7 @@ static void step_subframe(
             float penetration = 0.0f;
             if (sweep_sphere(
                     from_x, from_z, to_x, to_z,
-                    state->body_height_m, 0.72f, collision_user,
+                    state->body_height_m, 0.84f, collision_user,
                     &hit_fraction, &normal_x, &normal_z, &penetration)
                 && hit_fraction <= earliest_hit) {
                 collided = true;
@@ -505,7 +506,8 @@ static void step_subframe(
                 state->vertical_velocity_m_s = 0.0f;
         }
     }
-    state->body_height_m = clampf_local(state->body_height_m, 0.34f, 1.50f);
+    /* Terrain elevation is world-space; do not clamp the chassis to a flat 1.5 m band. */
+    state->body_height_m = clampf_local(state->body_height_m, -100.0f, 250.0f);
     state->odometer_m += speed * dt;
     state->speed_kmh = sqrtf(
         squaref_local(state->velocity_lateral_m_s)

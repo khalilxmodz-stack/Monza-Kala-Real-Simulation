@@ -10,36 +10,58 @@ permissions:
 
 jobs:
   host-tests-and-assets:
-    name: Physics, track collision and GLB conversion
+    name: Vehicle, Ahvenisto collision and asset conversion
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout game
         uses: actions/checkout@v4
+      - name: Install image conversion dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil
+      - name: Bake buggy, track, collision grid, textures and sky
+        run: |
+          python3 tools/glb_to_game_assets.py \
+            --vehicle models/apocalyptic_off_road_buggy.glb \
+            --track models/ahvenisto_race_circuit_rallycross_track.glb \
+            --output-dir build/game_assets \
+            --vehicle-scale 0.55 --track-scale 8.0 --track-vertical-scale 2.0
+          python3 tools/glb_textures_to_header.py \
+            models/apocalyptic_off_road_buggy.glb \
+            --output build/game_assets/generated/car_textures_asset.h \
+            --symbol car --max-dimension 256
+          python3 tools/glb_textures_to_header.py \
+            models/ahvenisto_race_circuit_rallycross_track.glb \
+            --output build/game_assets/generated/map_textures_asset.h \
+            --symbol map --max-dimension 256
+          python3 tools/image_to_header.py models/skybox.jpeg \
+            --output build/game_assets/generated/skybox_asset.h
+          python3 tools/check_game_assets.py \
+            --buggy-mesh build/game_assets/buggy.kmesh \
+            --buggy-report build/game_assets/buggy_report.json \
+            --track-mesh build/game_assets/ahvenisto.kmesh \
+            --track-report build/game_assets/ahvenisto_report.json
       - name: Run vehicle physics tests
         run: |
           mkdir -p build
           cc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude \
             src/physics/vehicle.c tests/physics_tests.c -lm -o build/physics_tests
           ./build/physics_tests
-      - name: Run triangle track collision tests
+      - name: Run imported Ahvenisto terrain collision tests
         run: |
-          cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc \
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude -Isrc \
+            -Ibuild/game_assets/generated \
             src/physics/track.c tests/track_tests.c -lm -o build/track_tests
           ./build/track_tests
-      - name: Convert and split BMW E30 GLB
-        run: |
-          python3 tools/glb_to_kmesh.py models/low_poly_car_-_bmw_e30_1985_white.glb \
-            --output build/bmw_e30.kmesh \
-            --header build/generated/bmw_e30_asset.h \
-            --report build/bmw_e30_report.json
-          python3 tools/check_kmesh_report.py build/bmw_e30_report.json build/bmw_e30.kmesh
-      - name: Upload converted model and report
+      - name: Upload baked game assets and reports
         uses: actions/upload-artifact@v4
         with:
-          name: Monza-Kala-BMW-E30-KMSH
+          name: Monza-Kala-Buggy-Ahvenisto-Assets
           path: |
-            build/bmw_e30.kmesh
-            build/bmw_e30_report.json
+            build/game_assets/buggy.kmesh
+            build/game_assets/ahvenisto.kmesh
+            build/game_assets/buggy_report.json
+            build/game_assets/ahvenisto_report.json
           if-no-files-found: error
           retention-days: 30
 
@@ -67,7 +89,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bison flex texinfo libgmp-dev \
-            libmpfr-dev libmpc-dev curl xz-utils patch python3 cmake ninja-build git glslang-tools
+            libmpfr-dev libmpc-dev curl xz-utils patch python3 python3-pil \
+            cmake ninja-build git glslang-tools
           sudo ln -sf "$(command -v glslangValidator)" /usr/local/bin/glslang
       - name: Checkout pinned XSDK and restore compiled SDK objects
         run: |
@@ -78,8 +101,6 @@ jobs:
             mkdir -p "$RUNNER_TEMP/xsdk/build"
             cp -a "$HOME/.cache/monza-xsdk-build/." "$RUNNER_TEMP/xsdk/build/" || true
           fi
-          # The cache key pins the exact XSDK source revision. Older source mtimes
-          # let make reuse its already-built objects instead of recompiling them.
           cd "$RUNNER_TEMP/xsdk"
           git ls-files -z | xargs -0 -r touch -d '2000-01-01 00:00:00 UTC'
       - name: Build Xenon PowerPC toolchain only when missing

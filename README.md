@@ -2,26 +2,23 @@
 
 **Platform:** Xbox 360 RGH/JTAG  
 **Executable:** native Xbox 360 `.xex`  
-**Current milestone:** 0.3.0 — improved rendering, camera and vehicle handling
+**Current milestone:** 0.4.0 — skinned off-road buggy, Ahvenisto map, imported terrain collision and sky reflections
 
-Monza Kala is a car-only driving simulation project. The first vehicle is the BMW E30 1985 GLB stored in `models/`. The project is built in C around a lightweight vehicle-physics module and the open-source XSDK runtime.
+Monza Kala is a C-based driving simulation for the Xbox 360. The current milestone replaces the prototype BMW and procedural oval with the new off-road buggy and the uploaded Ahvenisto race-circuit scene.
 
-## Implemented in this milestone
+## This milestone
 
-- Rear-wheel-drive vehicle dynamics, five-speed automatic gearbox and engine torque curve.
-- Four independently simulated spring/damper suspension corners with bump/rebound travel limits, dynamic longitudinal and lateral weight transfer, Ackermann steering, tyre slip and a combined-grip friction ellipse.
-- GLB 2.0 scene traversal with node transforms applied before asset conversion.
-- Offline GLB-to-KMSH converter. KMSH stores local-space positions, normals, UV coordinates, 16-bit indices and per-part pivots.
-- Automatic separation of the supplied merged Tire mesh into `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and `Wheel_RR`.
-- Native XSDK indexed-mesh rendering, a directional sun, per-pixel diffuse/specular response, Fresnel-weighted analytic environment reflections, and a damped third-person chase camera.
-- On-screen FPS sampling from the Xbox system clock and frame-time-based physics stepping.
-- Continuous three-sphere chassis sweeps against track barrier triangles.
-- Procedural oval test circuit, generated as a triangle mesh.
-- Vertical triangle queries against the same rendered road/ground mesh for each suspension corner, plus a chassis floor guard.
-- Triangle-mesh safety rails around both road edges, tested with a swept-sphere time-of-impact query to prevent high-speed tunnelling.
-- Host-side vehicle, track-collision and asset-conversion checks.
-
-The current renderer uses a directional sun and an analytic sky/ground reflection environment. Reflections include the sky gradient and a reflected sun highlight, but do not yet sample the actual track or scenery; full cubemap/scene reflections and original GLB texture/PBR map upload remain future visual milestones.
+- Replaces the BMW E30 prototype with `models/apocalyptic_off_road_buggy.glb`.
+- Bakes the GLB bind-pose skin on the build machine, converts the vehicle axes to X=lateral, Y=up, Z=forward, and splits the four wheel meshes using their wheel-joint weights.
+- Keeps the four wheel pivots, front steering and wheel spin connected to the existing suspension/vehicle simulation.
+- Uses the buggy dimensions and wheel centres to tune a 1,480 kg vehicle with a 3.28 m wheelbase, 2.55 m track width and 0.40 m tyre radius. The converted visual model is about 5.67 m long.
+- Imports `models/ahvenisto_race_circuit_rallycross_track.glb` as eight indexed mesh parts, including its embedded base-colour textures.
+- Builds a 128x128 heightfield from upward-facing triangles in the imported track. Suspension queries use bilinear height samples with a small nearest-cell fallback; three swept chassis spheres also collide with the imported map's outer bounds.
+- Uses `models/skybox.jpeg` as the 16:9 sky image. It is a JPEG in the repository, even though the request referred to `skybox.png`.
+- Samples that sky image as the car's environment reflection, with stronger Fresnel reflections, per-pixel directional sunlight and a reflected sun glint.
+- Smooths chase-camera yaw and position with bounded response, teleport/discontinuity recovery and a safe look-at basis to prevent abrupt horizon spins.
+- Keeps frame-time-based physics stepping and the on-screen FPS counter.
+- Runs host tests for vehicle dynamics, elevated terrain handling, imported map height sampling, map boundary sweeps, and generated KMSH indices before packaging the XEX.
 
 ## Controls
 
@@ -35,60 +32,36 @@ The current renderer uses a directional sun and an analytic sky/ground reflectio
 
 ## Runtime asset format: KMSH
 
-The converter writes a compact little-endian file with:
+The converter writes a compact little-endian format:
 
 - 12-byte header: magic `KMSH`, version, part count and table offset.
-- One fixed 60-byte record per mesh part.
+- One fixed 60-byte record per part.
 - Interleaved 32-byte vertices: position (3 floats), normal (3 floats), UV (2 floats).
-- 16-bit triangle indices and a local pivot for each wheel.
-- Vehicle coordinates in metres: X lateral, Y up, Z forward.
+- 16-bit triangle indices and a local pivot for each animated wheel.
+- Each part is limited to 65,535 vertices; long index streams are submitted in triangle-aligned chunks by the runtime.
 
-The converter embeds the generated KMSH bytes into a C header during the Xbox build, so the title does not need a GLB parser at runtime.
+The GLB files are converted and embedded into generated C headers during the build. No GLB parser or external asset file is needed at runtime.
 
-Run the converter locally:
+## Build
 
-```sh
-python3 tools/glb_to_kmesh.py models/low_poly_car_-_bmw_e30_1985_white.glb \
-  --output build/bmw_e30.kmesh \
-  --header build/generated/bmw_e30_asset.h \
-  --report build/bmw_e30_report.json
-python3 tools/check_kmesh_report.py build/bmw_e30_report.json build/bmw_e30.kmesh
-```
+GitHub Actions runs the host-side conversion and physics/collision tests, then builds the native Xbox 360 XEX with the pinned XSDK revision. The asset conversion steps require Python 3 and Pillow (`python3-pil` on Ubuntu).
 
-## Build and cache
+The generated reports include vehicle dimensions, wheel split triangle counts, track geometry counts and the number of valid heightfield cells. The host validation also checks KMSH part bounds and every 16-bit index.
 
-GitHub Actions builds the host tests and the Xbox 360 title separately. The XEX job caches:
+## Current collision and rendering limits
 
-- `~/xsdk-gcc`: the Xenon PowerPC cross-compiler and binutils.
-- `~/xsdk-gcc-work`: downloaded sources, intermediate compiler builds and completed-stage stamps.
-- `~/.cache/monza-xsdk-build`: compiled XSDK runtime objects, `libxsdk.a` and the host shader compiler `libxsc.so`.
+- The track collision is a heightfield plus a swept-sphere boundary around the imported map bounds. It is not yet a full triangle-mesh collider for every wall, building, barrier, tree or movable object in the scene.
+- Sky-based environment reflections now affect the car, but they do not yet reflect the actual track or other vehicles. Screen-space reflections, dynamic shadow maps and multi-bounce lighting are not implemented.
+- The current vehicle GLB is baked into its bind pose at build time. The four wheels are separated and animated at runtime; other decorative skeletal parts are not animated.
+- The sky asset is used as a 2D sky backdrop/environment source. It is not a six-face cubemap.
+- A successful CI build and host tests do not prove console performance or final visual quality. The latest XEX still needs to be tested on a physical RGH/JTAG Xbox 360.
 
-The XSDK revision is pinned in `.github/workflows/build.yml`; changing that revision or intentionally changing the compiler build recipe requires a cache-key version bump. On a cold runner, the toolchain still has to be built once. Later workflow runs restore the compiler and SDK caches and only rebuild project files and changed dependencies.
+## Next work
 
-Build artifacts:
-- `Monza-Kala-Xbox360-XEX`: `monza_kala.xex`
-- `Monza-Kala-BMW-E30-KMSH`: converted runtime model and validation report
+1. Test steering, suspension, wheel animation, camera, sky and frame rate on the Xbox 360.
+2. Add triangle collision for imported curbs, safety rails and vertical obstacles instead of relying on map-boundary sweeps.
+3. Add real scene reflections and dynamic shadows.
+4. Tune the buggy handling against the actual in-game surface and add suspension/impact feedback.
+5. Continue with menus, audio and world interaction.
 
-## Split-screen is intentionally last
-
-**Local two-player split-screen is deferred until the final development stage.** I will only begin split-screen after the single-player game is complete and stable: vehicle handling, car rendering, tracks, triangle collisions, camera, controls, UI/audio, and performance work must be finished first. Until then, the project remains a single-player title; no split-screen code is included in this milestone.
-
-## Known limitations
-
-- The current circuit is a procedural oval test track, not a final recreation of Monza.
-- Triangle collision covers wheel/ground height sampling and continuous three-sphere chassis sweeps against the oval's inner/outer safety rails. This is not yet a general-purpose arbitrary-scene rigid-body solver; imported scenery and movable vehicles still need triangle colliders.
-- The model's forward axis is corrected during GLB conversion. The renderer currently uses analytic environment reflections rather than reflections of the actual track geometry; GLB textures are not yet sampled at runtime.
-- The game has not yet been verified on a physical RGH/JTAG console. A successful CI build proves compilation and XEX packaging, not actual console execution or performance.
-
-## Next milestones
-
-1. Verify the corrected forward direction, damped camera and FPS counter on a physical RGH console; tune scale and camera lag.
-2. Extend triangle-mesh collision to imported Monza scenery, curbs and independent barriers, then tune impact damage and rollover response.
-3. Add model texture conversion/upload and correct GLB material appearance.
-4. Tune the four independent suspension corners, weight transfer, combined-slip tyre forces and wheel contact against detailed track geometry.
-5. Add audio, menus, settings, and performance profiling.
-6. **Only after the single-player game is finished:** add local two-player split-screen.
-
-## License and source asset
-
-The repository retains the original GLB source model unchanged. Check the model's original Sketchfab license before distributing builds that include its geometry or textures.
+The original GLB source files remain in `models/`. Check their original Sketchfab licenses before distributing builds that include their geometry or textures.
