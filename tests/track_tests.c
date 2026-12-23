@@ -45,6 +45,11 @@ int main(void)
     const bool wall_hit = monza_track_sweep_sphere(
         66.0f, 0.0f, 82.0f, 0.0f, 0.82f, 0.92f,
         &track, &hit, &nx, &nz, &penetration);
+    printf("DEBUG wall=%d t=%.4f n=(%.4f,%.4f) pen=%.4f tri0 a=(%.3f,%.3f,%.3f) b=(%.3f,%.3f,%.3f) n=(%.3f,%.3f)\\n",
+        wall_hit, hit, nx, nz, penetration,
+        track.barriers[0].a[0], track.barriers[0].a[1], track.barriers[0].a[2],
+        track.barriers[0].b[0], track.barriers[0].b[1], track.barriers[0].b[2],
+        track.barriers[0].normal[0], track.barriers[0].normal[2]);
     check(
         "swept sphere detects a wall crossing at high speed",
         wall_hit && hit > 0.0f && hit < 1.0f && nx < -0.8f && fabsf(nz) < 0.2f);
@@ -59,6 +64,7 @@ int main(void)
     const bool clear_path = monza_track_sweep_sphere(
         66.0f, 0.0f, 66.0f, 3.0f, 0.82f, 0.92f,
         &track, &hit, &nx, &nz, &penetration);
+    printf("DEBUG clear=%d t=%.4f n=(%.4f,%.4f)\\n", clear_path, hit, nx, nz);
     check("normal driving inside the lane does not hit a rail", !clear_path);
 
     printf("track checks: %d passed, %d failed\n", checks - failures, failures);
