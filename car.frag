@@ -25,9 +25,9 @@ void main()
     float shininess = mix(18.0, 128.0, material_reflection);
     float specular_lobe = pow(max(dot(n, half_dir), 0.0), shininess);
     vec3 reflected_dir = reflect(-view_dir, n);
-    const float inverse_two_pi = 0.15915494309;
+    /* Avoid atan/atan2: XOST's fragment backend does not lower that GLSL.std.450 op. */
     vec2 environment_uv = vec2(
-        0.5 + atan(reflected_dir.z, reflected_dir.x) * inverse_two_pi,
+        clamp(0.5 + reflected_dir.x * 0.48, 0.0, 1.0),
         clamp(0.50 - reflected_dir.y * 0.46, 0.0, 1.0));
     vec3 environment = texture(u_sky_environment, environment_uv).rgb;
     vec3 reflected_ground = vec3(0.035, 0.045, 0.055);
