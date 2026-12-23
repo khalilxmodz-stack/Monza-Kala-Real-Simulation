@@ -7,6 +7,50 @@
 static int failures;
 static int checks;
 
+typedef struct {
+    float wall_z;
+    int calls;
+} TestWall;
+
+static float no_ground(float world_x, float world_z, void *user)
+{
+    (void)world_x;
+    (void)world_z;
+    (void)user;
+    return -2.0f;
+}
+
+static bool test_wall_sweep(
+    float from_x, float from_z,
+    float to_x, float to_z,
+    float center_y, float radius,
+    void *user,
+    float *hit_fraction, float *normal_x, float *normal_z,
+    float *penetration_m)
+{
+    (void)from_x;
+    (void)to_x;
+    (void)center_y;
+    TestWall *wall = (TestWall *)user;
+    ++wall->calls;
+
+    const float plane = wall->wall_z - radius;
+    const float d0 = plane - from_z;
+    const float d1 = plane - to_z;
+    if (d0 <= 0.0f) {
+        *hit_fraction = 0.0f;
+        *penetration_m = -d0;
+    } else if (d1 <= 0.0f && d1 < d0) {
+        *hit_fraction = d0 / (d0 - d1);
+        *penetration_m = 0.0f;
+    } else {
+        return false;
+    }
+    *normal_x = 0.0f;
+    *normal_z = -1.0f;
+    return true;
+}
+
 static void check(const char *name, int condition)
 {
     ++checks;
@@ -94,6 +138,35 @@ int main(void)
     check("front steering creates a yaw response", fabsf(car.yaw_rad) > 0.03f);
     check("Ackermann steering angles differ across the front axle",
         fabsf(car.wheels[0].steer_angle_rad - car.wheels[1].steer_angle_rad) > 0.001f);
+
+    KixVehicleState settling_car;
+    KixVehicleInput coast = { 0 };
+    kix_vehicle_reset(&settling_car, &config);
+    settling_car.yaw_rate_rad_s = 2.0f;
+    for (int i = 0; i < 120; ++i)
+        kix_vehicle_step(
+            &settling_car, &config, &coast, 1.0f / 60.0f,
+            no_ground, NULL);
+    check(
+        "yaw rotation settles after steering is released",
+        fabsf(settling_car.yaw_rate_rad_s) < 0.25f);
+
+    KixVehicleState impact_car;
+    TestWall wall = { .wall_z = 4.0f, .calls = 0 };
+    kix_vehicle_reset(&impact_car, &config);
+    impact_car.velocity_forward_m_s = 60.0f;
+    kix_vehicle_step_ex(
+        &impact_car, &config, &coast, 0.05f,
+        no_ground, NULL, test_wall_sweep, &wall);
+    check(
+        "high-speed collision samples the full three-point chassis",
+        wall.calls >= 18);
+    check(
+        "front bumper cannot tunnel through the swept wall",
+        impact_car.z_m + 1.20f + 0.72f < wall.wall_z + 0.10f);
+    check(
+        "impact removes forward momentum",
+        impact_car.velocity_forward_m_s < 60.0f);
 
     const float speed_before_braking = car.speed_kmh;
     controls.throttle = 0.0f;
