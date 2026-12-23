@@ -45,9 +45,9 @@ The converter embeds the generated KMSH bytes into a C header during the Xbox bu
 Run the converter locally:
 
 ```sh
-python3 tools/glb_to_kmesh.py models/low_poly_car_-_bmw_e30_1985_white.glb \\
-  --output build/bmw_e30.kmesh \\
-  --header build/generated/bmw_e30_asset.h \\
+python3 tools/glb_to_kmesh.py models/low_poly_car_-_bmw_e30_1985_white.glb \
+  --output build/bmw_e30.kmesh \
+  --header build/generated/bmw_e30_asset.h \
   --report build/bmw_e30_report.json
 python3 tools/check_kmesh_report.py build/bmw_e30_report.json build/bmw_e30.kmesh
 ```
