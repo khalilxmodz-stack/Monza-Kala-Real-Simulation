@@ -188,6 +188,19 @@ int main(void)
             && car.wheels[2].in_contact && car.wheels[3].in_contact);
     check("simulation state remains finite", finite_state(&car));
 
+    KixVehicleState hill_car;
+    kix_vehicle_reset(&hill_car, &config);
+    for (int i = 0; i < 240; ++i) {
+        kix_vehicle_step(
+            &hill_car, &config, &coast, 1.0f / 60.0f,
+            raised_ground, NULL);
+    }
+    check(
+        "chassis follows an elevated imported terrain surface",
+        hill_car.body_height_m > 4.7f && isfinite(hill_car.body_height_m));
+
+
+
     printf("physics checks: %d passed, %d failed\n", checks - failures, failures);
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
