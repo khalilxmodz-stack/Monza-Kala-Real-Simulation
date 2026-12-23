@@ -9,13 +9,14 @@ Monza Kala is a car-only driving simulation project. The first vehicle is the BM
 ## Implemented in this milestone
 
 - Rear-wheel-drive vehicle dynamics, five-speed automatic gearbox and engine torque curve.
-- Four spring/damper suspension corners, Ackermann steering, tyre slip and a combined-grip friction ellipse.
+- Four independently simulated spring/damper suspension corners with bump/rebound travel limits, dynamic longitudinal and lateral weight transfer, Ackermann steering, tyre slip and a combined-grip friction ellipse.
 - GLB 2.0 scene traversal with node transforms applied before asset conversion.
 - Offline GLB-to-KMSH converter. KMSH stores local-space positions, normals, UV coordinates, 16-bit indices and per-part pivots.
 - Automatic separation of the supplied merged Tire mesh into `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and `Wheel_RR`.
 - Native XSDK indexed-mesh rendering, depth testing, directional lighting and a third-person chase camera.
 - Procedural oval test circuit, generated as a triangle mesh.
-- Vertical triangle queries against the same rendered road/ground mesh for each suspension corner.
+- Vertical triangle queries against the same rendered road/ground mesh for each suspension corner, plus a chassis floor guard.
+- Triangle-mesh safety rails around both road edges, tested with a swept-sphere time-of-impact query to prevent high-speed tunnelling.
 - Host-side vehicle, track-collision and asset-conversion checks.
 
 The first renderer currently uses per-material lighting tints. The original GLB and its embedded images remain preserved as source assets; runtime PNG/PBR texture upload and material-map sampling are a later visual milestone.
@@ -73,16 +74,16 @@ Build artifacts:
 ## Known limitations
 
 - The current circuit is a procedural oval test track, not a final recreation of Monza.
-- Triangle collision currently provides vertical road/ground contact for the suspension; walls, barriers, and general rigid-body triangle collision are not implemented yet.
+- Triangle collision covers wheel/ground height sampling and continuous swept-sphere collision against the oval's inner/outer safety rails. This is not yet a general-purpose arbitrary-scene rigid-body solver; other obstacles still need triangle colliders.
 - The model is rendered with material tints; embedded GLB textures are not yet sampled by the runtime renderer.
 - The game has not yet been verified on a physical RGH/JTAG console. A successful CI build proves compilation and XEX packaging, not actual console execution or performance.
 
 ## Next milestones
 
 1. Verify the model and wheel orientation on Xenia and a physical RGH console; tune scale and camera.
-2. Add track edge/barrier collision and more complete triangle-mesh collision response.
+2. Extend triangle-mesh collision to imported Monza scenery, curbs and independent barriers, then tune impact damage and rollover response.
 3. Add model texture conversion/upload and correct GLB material appearance.
-4. Improve vehicle suspension, wheel contact and driving behaviour against track geometry.
+4. Tune the four independent suspension corners, weight transfer, combined-slip tyre forces and wheel contact against detailed track geometry.
 5. Add audio, menus, settings, and performance profiling.
 6. **Only after the single-player game is finished:** add local two-player split-screen.
 

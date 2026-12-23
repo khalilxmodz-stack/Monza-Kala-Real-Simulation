@@ -40,13 +40,14 @@ static void wheel_position_local(
 {
     const float front_x = config->front_track_m * 0.5f;
     const float rear_x = config->rear_track_m * 0.5f;
-    const float half_wheelbase = config->wheelbase_m * 0.5f;
+    const float front_z = config->wheelbase_m * (1.0f - config->front_weight_fraction);
+    const float rear_z = config->wheelbase_m * config->front_weight_fraction;
 
     switch (wheel) {
-    case WHEEL_FRONT_LEFT:  *x = -front_x; *z =  half_wheelbase; break;
-    case WHEEL_FRONT_RIGHT: *x =  front_x; *z =  half_wheelbase; break;
-    case WHEEL_REAR_LEFT:   *x = -rear_x;  *z = -half_wheelbase; break;
-    default:               *x =  rear_x;  *z = -half_wheelbase; break;
+    case WHEEL_FRONT_LEFT:  *x = -front_x; *z = front_z; break;
+    case WHEEL_FRONT_RIGHT: *x =  front_x; *z = front_z; break;
+    case WHEEL_REAR_LEFT:   *x = -rear_x;  *z = -rear_z; break;
+    default:               *x =  rear_x;  *z = -rear_z; break;
     }
 }
 
@@ -72,6 +73,10 @@ void kix_vehicle_default_config(KixVehicleConfig *config)
     config->suspension_rest_m = 0.33f;
     config->spring_rate_n_m = 31000.0f;
     config->damper_n_s_m = 3600.0f;
+    config->center_of_gravity_height_m = 0.52f;
+    config->front_weight_fraction = 0.53f;
+    config->suspension_max_compression_m = 0.18f;
+    config->suspension_max_droop_m = 0.12f;
 
     config->engine_peak_torque_nm = 210.0f;
     config->engine_idle_rpm = 900.0f;
@@ -104,6 +109,10 @@ void kix_vehicle_reset(KixVehicleState *state, const KixVehicleConfig *config)
     state->body_height_m = 0.82f;
     state->gear = 1;
     state->engine_rpm = config->engine_idle_rpm;
+    for (int i = 0; i < KIX_VEHICLE_WHEELS; ++i) {
+        state->wheels[i].ground_height_m = 0.0f;
+        state->wheels[i].in_contact = true;
+    }
 }
 
 static void update_suspension(
@@ -115,7 +124,7 @@ static void update_suspension(
     float wheel_x[KIX_VEHICLE_WHEELS],
     float wheel_z[KIX_VEHICLE_WHEELS])
 {
-    const float static_load = config->mass_kg * config->gravity_m_s2 * 0.25f;
+    const float total_weight = config->mass_kg * config->gravity_m_s2;
     float total_load = 0.0f;
     float pitch_moment = 0.0f;
     float roll_moment = 0.0f;
@@ -129,63 +138,101 @@ static void update_suspension(
         float ground = ground_height != NULL
             ? ground_height(wheel_x[i], wheel_z[i], ground_user)
             : 0.0f;
-        if (!isfinite(ground)) ground = 0.0f;
+        if (!isfinite(ground)) ground = -2.0f;
 
+        KixWheelState *wheel = &state->wheels[i];
+        wheel->ground_height_m = ground;
+        if (ground < -1.0f) {
+            wheel->in_contact = false;
+            wheel->suspension_velocity_m_s = 0.0f;
+            wheel->suspension_compression_m = -config->suspension_max_droop_m;
+            wheel->normal_load_n = 0.0f;
+            wheel->longitudinal_force_n = 0.0f;
+            wheel->lateral_force_n = 0.0f;
+            continue;
+        }
+
+        wheel->in_contact = true;
         /* The spring mount sits 15 cm below the body reference point. */
         const float anchor_y = state->body_height_m - 0.15f
             + state->pitch_rad * local_z - state->roll_rad * local_x;
         const float spring_length = anchor_y - (ground + config->tire_radius_m);
-        const float compression = config->suspension_rest_m - spring_length;
-        KixWheelState *wheel = &state->wheels[i];
+        const float compression = clampf_local(
+            config->suspension_rest_m - spring_length,
+            -config->suspension_max_droop_m,
+            config->suspension_max_compression_m);
         const float compression_velocity =
             (compression - wheel->suspension_compression_m) / dt;
 
-        float load = static_load
-            + config->spring_rate_n_m * compression
-            + config->damper_n_s_m * compression_velocity;
-        load = clampf_local(load, 0.0f, config->mass_kg * config->gravity_m_s2 * 1.7f);
-
-        wheel->ground_height_m = ground;
         wheel->suspension_velocity_m_s = compression_velocity;
         wheel->suspension_compression_m = compression;
-        wheel->normal_load_n = load;
 
-        total_load += load;
-        pitch_moment += local_z * load;
-        roll_moment -= local_x * load;
+        const bool front_axle = i == WHEEL_FRONT_LEFT || i == WHEEL_FRONT_RIGHT;
+        const bool left_side = i == WHEEL_FRONT_LEFT || i == WHEEL_REAR_LEFT;
+        const float axle_fraction = front_axle
+            ? config->front_weight_fraction : 1.0f - config->front_weight_fraction;
+        const float static_corner_load = total_weight * axle_fraction * 0.5f;
+
+        /* Longitudinal transfer moves load rearward under acceleration and forward under braking. */
+        const float longitudinal_transfer = config->mass_kg
+            * state->longitudinal_acceleration_m_s2
+            * config->center_of_gravity_height_m
+            / fmaxf(config->wheelbase_m, 0.1f) * 0.5f;
+        const float axle_transfer = front_axle
+            ? -longitudinal_transfer : longitudinal_transfer;
+
+        /* Lateral transfer loads the outside wheels in a corner. */
+        const float average_track = 0.5f * (config->front_track_m + config->rear_track_m);
+        const float lateral_transfer = config->mass_kg
+            * state->lateral_acceleration_m_s2
+            * config->center_of_gravity_height_m
+            / fmaxf(average_track, 0.1f) * 0.5f;
+        const float side_transfer = left_side
+            ? lateral_transfer : -lateral_transfer;
+
+        const float spring_force = config->spring_rate_n_m * compression;
+        const float damper_force = config->damper_n_s_m * compression_velocity;
+        const float load = static_corner_load + axle_transfer + side_transfer
+            + spring_force + damper_force;
+        wheel->normal_load_n = clampf_local(
+            load, 0.0f, total_weight * 1.7f);
+
+        total_load += wheel->normal_load_n;
+        pitch_moment += local_z * wheel->normal_load_n;
+        roll_moment -= local_x * wheel->normal_load_n;
     }
 
     state->vertical_velocity_m_s +=
-        (total_load - config->mass_kg * config->gravity_m_s2) / config->mass_kg * dt;
+        (total_load - total_weight) / config->mass_kg * dt;
     state->body_height_m += state->vertical_velocity_m_s * dt;
 
     const float pitch_inertia =
         config->mass_kg * (squaref_local(config->wheelbase_m) + 0.40f) / 12.0f;
     const float roll_inertia =
         config->mass_kg * (squaref_local(config->front_track_m) + 0.40f) / 12.0f;
-    const float pitch_accel = (pitch_moment
-        - config->mass_kg * config->gravity_m_s2 * config->wheelbase_m * 0.0f)
-        / (pitch_inertia > 1.0f ? pitch_inertia : 1.0f);
+    const float pitch_accel = pitch_moment
+        / fmaxf(pitch_inertia, 1.0f);
     const float roll_accel = roll_moment
-        / (roll_inertia > 1.0f ? roll_inertia : 1.0f);
+        / fmaxf(roll_inertia, 1.0f);
 
     state->pitch_rate_rad_s += pitch_accel * dt;
     state->roll_rate_rad_s += roll_accel * dt;
-    state->pitch_rate_rad_s *= 0.995f;
-    state->roll_rate_rad_s *= 0.995f;
+    state->pitch_rate_rad_s *= expf(-2.4f * dt);
+    state->roll_rate_rad_s *= expf(-3.2f * dt);
     state->pitch_rad += state->pitch_rate_rad_s * dt;
     state->roll_rad += state->roll_rate_rad_s * dt;
     state->pitch_rad = clampf_local(state->pitch_rad, -0.30f, 0.30f);
     state->roll_rad = clampf_local(state->roll_rad, -0.30f, 0.30f);
 }
-
 static void step_subframe(
     KixVehicleState *state,
     const KixVehicleConfig *config,
     const KixVehicleInput *input,
     float dt,
     KixGroundHeightFn ground_height,
-    void *ground_user)
+    void *ground_user,
+    KixVehicleSweepSphereFn sweep_sphere,
+    void *collision_user)
 {
     static const float air_density = 1.225f;
     float wheel_world_x[KIX_VEHICLE_WHEELS];
@@ -194,6 +241,8 @@ static void step_subframe(
     float total_force_z = 0.0f;
     float yaw_moment = 0.0f;
     float driven_speed = 0.0f;
+    const float previous_x = state->x_m;
+    const float previous_z = state->z_m;
 
     update_suspension(
         state, config, dt, ground_height, ground_user, wheel_world_x, wheel_world_z);
@@ -331,10 +380,14 @@ static void step_subframe(
     const float drag_z = speed > KIX_EPSILON
         ? (drag + rolling) * state->velocity_forward_m_s / speed : 0.0f;
 
-    state->velocity_lateral_m_s +=
-        (total_force_x - drag_x) / config->mass_kg * dt;
-    state->velocity_forward_m_s +=
-        (total_force_z - drag_z) / config->mass_kg * dt;
+    const float net_force_x = total_force_x - drag_x;
+    const float net_force_z = total_force_z - drag_z;
+    state->lateral_acceleration_m_s2 = clampf_local(
+        net_force_x / config->mass_kg, -30.0f, 30.0f);
+    state->longitudinal_acceleration_m_s2 = clampf_local(
+        net_force_z / config->mass_kg, -30.0f, 30.0f);
+    state->velocity_lateral_m_s += net_force_x / config->mass_kg * dt;
+    state->velocity_forward_m_s += net_force_z / config->mass_kg * dt;
 
     const float yaw_inertia = config->mass_kg
         * (squaref_local(config->wheelbase_m) + squaref_local(config->front_track_m)) / 12.0f;
@@ -350,13 +403,61 @@ static void step_subframe(
         + state->velocity_forward_m_s * cy;
     state->x_m += world_vx * dt;
     state->z_m += world_vz * dt;
-    state->odometer_m += speed * dt;
-    state->speed_kmh = speed * 3.6f;
 
-    if (state->body_height_m < 0.34f)
-        state->body_height_m = 0.34f;
-    if (state->body_height_m > 1.50f)
-        state->body_height_m = 1.50f;
+    if (sweep_sphere != NULL) {
+        float hit_fraction = 1.0f;
+        float normal_x = 0.0f;
+        float normal_z = 0.0f;
+        float penetration = 0.0f;
+        if (sweep_sphere(
+                previous_x, previous_z, state->x_m, state->z_m,
+                state->body_height_m, 0.92f, collision_user,
+                &hit_fraction, &normal_x, &normal_z, &penetration)) {
+            hit_fraction = clampf_local(hit_fraction, 0.0f, 1.0f);
+            state->x_m = previous_x
+                + (state->x_m - previous_x) * hit_fraction
+                + normal_x * (penetration + 0.02f);
+            state->z_m = previous_z
+                + (state->z_m - previous_z) * hit_fraction
+                + normal_z * (penetration + 0.02f);
+
+            /* Resolve the impact in world space, then return to the car's local frame. */
+            const float yaw_cos = cosf(state->yaw_rad);
+            const float yaw_sin = sinf(state->yaw_rad);
+            float velocity_x = state->velocity_lateral_m_s * yaw_cos
+                + state->velocity_forward_m_s * yaw_sin;
+            float velocity_z = -state->velocity_lateral_m_s * yaw_sin
+                + state->velocity_forward_m_s * yaw_cos;
+            const float normal_speed = velocity_x * normal_x + velocity_z * normal_z;
+            if (normal_speed < 0.0f) {
+                const float tangent_x = velocity_x - normal_speed * normal_x;
+                const float tangent_z = velocity_z - normal_speed * normal_z;
+                velocity_x = -0.10f * normal_speed * normal_x + 0.88f * tangent_x;
+                velocity_z = -0.10f * normal_speed * normal_z + 0.88f * tangent_z;
+                state->velocity_lateral_m_s =
+                    velocity_x * yaw_cos - velocity_z * yaw_sin;
+                state->velocity_forward_m_s =
+                    velocity_x * yaw_sin + velocity_z * yaw_cos;
+                state->yaw_rate_rad_s *= 0.72f;
+            }
+        }
+    }
+
+    /* The chassis floor follows the sampled triangle surface and cannot cross it. */
+    if (ground_height != NULL) {
+        const float floor = ground_height(state->x_m, state->z_m, ground_user);
+        if (isfinite(floor) && floor > -1.0f
+            && state->body_height_m - 0.82f < floor) {
+            state->body_height_m = floor + 0.82f;
+            if (state->vertical_velocity_m_s < 0.0f)
+                state->vertical_velocity_m_s = 0.0f;
+        }
+    }
+    state->body_height_m = clampf_local(state->body_height_m, 0.34f, 1.50f);
+    state->odometer_m += speed * dt;
+    state->speed_kmh = sqrtf(
+        squaref_local(state->velocity_lateral_m_s)
+        + squaref_local(state->velocity_forward_m_s)) * 3.6f;
 }
 
 void kix_vehicle_step(
@@ -366,6 +467,21 @@ void kix_vehicle_step(
     float frame_dt_s,
     KixGroundHeightFn ground_height,
     void *ground_user)
+{
+    kix_vehicle_step_ex(
+        state, config, input, frame_dt_s,
+        ground_height, ground_user, NULL, NULL);
+}
+
+void kix_vehicle_step_ex(
+    KixVehicleState *state,
+    const KixVehicleConfig *config,
+    const KixVehicleInput *input,
+    float frame_dt_s,
+    KixGroundHeightFn ground_height,
+    void *ground_user,
+    KixVehicleSweepSphereFn sweep_sphere,
+    void *collision_user)
 {
     if (state == NULL || config == NULL || input == NULL
         || !isfinite(frame_dt_s) || frame_dt_s <= 0.0f)
@@ -384,5 +500,7 @@ void kix_vehicle_step(
     const float dt = frame_dt / (float)steps;
 
     for (int i = 0; i < steps; ++i)
-        step_subframe(state, config, &safe, dt, ground_height, ground_user);
+        step_subframe(
+            state, config, &safe, dt, ground_height, ground_user,
+            sweep_sphere, collision_user);
 }

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 static int failures;
+static int checks;
 
 static void check(const char *name, int condition)
 {

@@ -39,9 +39,11 @@ typedef struct {
     KixGpuMesh ground;
 } Renderer;
 
+/* GLSL location 0 maps to POSITION and location 1 maps to COLOR in XSDK.
+   The second stream element contains normal vectors, stored in the COLOR semantic slot. */
 static const XsdkVertexElement vertex_layout[] = {
     { .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
-    { .usage = XSDK_USAGE_NORMAL, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 12 },
+    { .usage = XSDK_USAGE_COLOR, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 12 },
 };
 
 static float clampf_local(float value, float minimum, float maximum)
@@ -112,6 +114,19 @@ static Mat4 matrix_rotate_x(float angle)
         1, 0, 0, 0,
         0, cosine, sine, 0,
         0, -sine, cosine, 0,
+        0, 0, 0, 1
+    } };
+    return result;
+}
+
+static Mat4 matrix_rotate_z(float angle)
+{
+    const float cosine = cosf(angle);
+    const float sine = sinf(angle);
+    const Mat4 result = { {
+        cosine, sine, 0, 0,
+        -sine, cosine, 0, 0,
+        0, 0, 1, 0,
         0, 0, 0, 1
     } };
     return result;
@@ -221,8 +236,12 @@ static void draw_car(
     const KixVehicleConfig *config,
     const Mat4 *view_projection)
 {
-    const Mat4 body_model = matrix_transform(
+    Mat4 body_model = matrix_transform(
         car->x_m, car->body_height_m - 0.82f, car->z_m, car->yaw_rad);
+    const Mat4 body_pitch = matrix_rotate_x(car->pitch_rad);
+    const Mat4 body_roll = matrix_rotate_z(-car->roll_rad);
+    body_model = matrix_multiply(&body_model, &body_pitch);
+    body_model = matrix_multiply(&body_model, &body_roll);
     static const float body_tint[4] = { 0.86f, 0.89f, 0.94f, 1.0f };
     static const float glass_tint[4] = { 0.12f, 0.20f, 0.25f, 1.0f };
     static const float tire_tint[4] = { 0.045f, 0.050f, 0.055f, 1.0f };
@@ -424,9 +443,10 @@ int main(void)
             break;
         }
 
-        kix_vehicle_step(
+        kix_vehicle_step_ex(
             &car, &config, &controls, 1.0f / 60.0f,
-            monza_track_height_at, &track);
+            monza_track_height_at, &track,
+            monza_track_sweep_sphere, &track);
 
         uint32_t address = 0;
         status = xsdk_present_begin(&address, FRAME_TIMEOUT_MS);

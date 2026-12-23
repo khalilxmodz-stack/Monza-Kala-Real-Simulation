@@ -1,18 +1,66 @@
 #include "physics/track.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
 static int failures;
-static void check(const char*n,int ok){printf("%s: %s\n",ok?"PASS":"FAIL",n);if(!ok)failures++;}
-int main(void){
-    MonzaTrack t;monza_track_build(&t);
-    float road=monza_track_height_at(66,0,&t),inside=monza_track_height_at(0,0,&t);
-    float grass=monza_track_height_at(80,0,&t),outside=monza_track_height_at(180,0,&t);
-    check("96 road segments form a closed indexed mesh",t.road_indices[MONZA_TRACK_SEGMENTS*6-1]<MONZA_TRACK_SEGMENTS*2);
-    check("triangle ray hits road surface",isfinite(road)&&road>-.05f&&road<.15f);
-    check("triangle ray hits infield ground",fabsf(inside+.35f)<.001f);
-    check("triangle ray hits grass outside asphalt",fabsf(grass+.35f)<.001f);
-    check("outside collision mesh returns no invented floor",outside<-1);
-    printf("track checks: %d passed, %d failed\n",5-failures,failures);
-    return failures?EXIT_FAILURE:EXIT_SUCCESS;
+static int checks;
+
+static void check(const char *name, int ok)
+{
+    ++checks;
+    printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok)
+        ++failures;
+}
+
+int main(void)
+{
+    MonzaTrack track;
+    monza_track_build(&track);
+
+    const float road = monza_track_height_at(66.0f, 0.0f, &track);
+    const float inside = monza_track_height_at(0.0f, 0.0f, &track);
+    const float grass = monza_track_height_at(80.0f, 0.0f, &track);
+    const float outside = monza_track_height_at(180.0f, 0.0f, &track);
+
+    check(
+        "96 road segments form a closed indexed mesh",
+        track.road_indices[MONZA_TRACK_SEGMENTS * 6u - 1u] < MONZA_TRACK_SEGMENTS * 2u);
+    check(
+        "triangle query hits road surface",
+        isfinite(road) && road > -0.05f && road < 0.15f);
+    check("triangle query hits infield ground", fabsf(inside + 0.35f) < 0.001f);
+    check("triangle query hits grass outside asphalt", fabsf(grass + 0.35f) < 0.001f);
+    check("outside the ground mesh returns no invented floor", outside < -1.0f);
+    check(
+        "outer and inner safety rails are built from 384 collision triangles",
+        track.barrier_triangle_count == MONZA_TRACK_COLLISION_TRIANGLES);
+
+    float hit = 1.0f;
+    float nx = 0.0f;
+    float nz = 0.0f;
+    float penetration = 0.0f;
+    const bool wall_hit = monza_track_sweep_sphere(
+        66.0f, 0.0f, 82.0f, 0.0f, 0.82f, 0.92f,
+        &track, &hit, &nx, &nz, &penetration);
+    check(
+        "swept sphere detects a wall crossing at high speed",
+        wall_hit && hit > 0.0f && hit < 1.0f && nx < -0.8f && fabsf(nz) < 0.2f);
+    check(
+        "swept wall collision does not report penetration from a safe starting point",
+        wall_hit && penetration < 0.001f);
+
+    hit = 1.0f;
+    nx = 0.0f;
+    nz = 0.0f;
+    penetration = 0.0f;
+    const bool clear_path = monza_track_sweep_sphere(
+        66.0f, 0.0f, 66.0f, 3.0f, 0.82f, 0.92f,
+        &track, &hit, &nx, &nz, &penetration);
+    check("normal driving inside the lane does not hit a rail", !clear_path);
+
+    printf("track checks: %d passed, %d failed\n", checks - failures, failures);
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
