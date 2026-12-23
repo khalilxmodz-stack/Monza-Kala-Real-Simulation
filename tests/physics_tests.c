@@ -65,6 +65,13 @@ int main(void)
     kix_vehicle_reset(&transfer_car, &config);
     transfer_input.throttle = 1.0f;
     simulate(&transfer_car, &config, transfer_input, 1.0f);
+    printf(
+        "DEBUG acceleration %.3f m/s2 front %.1f rear %.1f static-front %.1f static-rear %.1f speed %.1f km/h\\n",
+        (double)transfer_car.longitudinal_acceleration_m_s2,
+        (double)(transfer_car.wheels[0].normal_load_n + transfer_car.wheels[1].normal_load_n),
+        (double)(transfer_car.wheels[2].normal_load_n + transfer_car.wheels[3].normal_load_n),
+        (double)static_front_load, (double)static_rear_load,
+        (double)transfer_car.speed_kmh);
     check(
         "rear axle gains load above static distribution during acceleration",
         transfer_car.wheels[2].normal_load_n + transfer_car.wheels[3].normal_load_n
