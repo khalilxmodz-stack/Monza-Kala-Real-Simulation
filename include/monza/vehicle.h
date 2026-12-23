@@ -29,6 +29,7 @@ typedef struct {
     float suspension_rest_m;
     float spring_rate_n_m;
     float damper_n_s_m;
+    float suspension_static_compression_m;
     float center_of_gravity_height_m;
     float front_weight_fraction;
     float suspension_max_compression_m;
