@@ -1,0 +1,387 @@
+#include "monza/vehicle.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <string.h>
+
+#define KIX_PI 3.14159265358979323846f
+#define KIX_HALF_PI 1.57079632679489661923f
+#define KIX_FIXED_STEP (1.0f / 120.0f)
+#define KIX_MAX_FRAME_DT 0.10f
+#define KIX_EPSILON 0.001f
+
+enum {
+    WHEEL_FRONT_LEFT = 0,
+    WHEEL_FRONT_RIGHT = 1,
+    WHEEL_REAR_LEFT = 2,
+    WHEEL_REAR_RIGHT = 3
+};
+
+static float clampf_local(float value, float low, float high)
+{
+    if (value < low) return low;
+    if (value > high) return high;
+    return value;
+}
+
+static float signf_local(float value)
+{
+    return (value > 0.0f) - (value < 0.0f);
+}
+
+static float squaref_local(float value)
+{
+    return value * value;
+}
+
+static void wheel_position_local(
+    const KixVehicleConfig *config, int wheel, float *x, float *z)
+{
+    const float front_x = config->front_track_m * 0.5f;
+    const float rear_x = config->rear_track_m * 0.5f;
+    const float half_wheelbase = config->wheelbase_m * 0.5f;
+
+    switch (wheel) {
+    case WHEEL_FRONT_LEFT:  *x = -front_x; *z =  half_wheelbase; break;
+    case WHEEL_FRONT_RIGHT: *x =  front_x; *z =  half_wheelbase; break;
+    case WHEEL_REAR_LEFT:   *x = -rear_x;  *z = -half_wheelbase; break;
+    default:               *x =  rear_x;  *z = -half_wheelbase; break;
+    }
+}
+
+static float engine_torque_at_rpm(const KixVehicleConfig *config, float rpm)
+{
+    const float fraction = clampf_local(rpm / config->engine_redline_rpm, 0.0f, 1.0f);
+    /* A deliberately smooth naturally-aspirated torque curve for the first drivetrain pass. */
+    return config->engine_peak_torque_nm * (0.78f + 0.22f * sinf(fraction * KIX_HALF_PI));
+}
+
+void kix_vehicle_default_config(KixVehicleConfig *config)
+{
+    if (config == NULL) return;
+    memset(config, 0, sizeof(*config));
+
+    config->mass_kg = 1320.0f;
+    config->wheelbase_m = 2.57f;
+    config->front_track_m = 1.42f;
+    config->rear_track_m = 1.42f;
+    config->tire_radius_m = 0.315f;
+    config->wheel_inertia = 1.25f;
+
+    config->suspension_rest_m = 0.33f;
+    config->spring_rate_n_m = 31000.0f;
+    config->damper_n_s_m = 3600.0f;
+
+    config->engine_peak_torque_nm = 210.0f;
+    config->engine_idle_rpm = 900.0f;
+    config->engine_redline_rpm = 6500.0f;
+    config->shift_up_rpm = 6100.0f;
+    config->shift_down_rpm = 1900.0f;
+    config->final_drive = 3.91f;
+    config->drivetrain_efficiency = 0.88f;
+    config->max_brake_torque_nm = 1850.0f;
+
+    config->tire_mu = 1.08f;
+    config->tire_longitudinal_stiffness = 22000.0f;
+    config->tire_lateral_stiffness = 42000.0f;
+    config->rolling_resistance = 0.014f;
+    config->drag_area_m2 = 0.67f;
+    config->max_steer_rad = 0.58f;
+    config->gravity_m_s2 = 9.81f;
+
+    config->gear_ratios[0] = 3.42f;
+    config->gear_ratios[1] = 2.14f;
+    config->gear_ratios[2] = 1.46f;
+    config->gear_ratios[3] = 1.00f;
+    config->gear_ratios[4] = 0.83f;
+}
+
+void kix_vehicle_reset(KixVehicleState *state, const KixVehicleConfig *config)
+{
+    if (state == NULL || config == NULL) return;
+    memset(state, 0, sizeof(*state));
+    state->body_height_m = 0.82f;
+    state->gear = 1;
+    state->engine_rpm = config->engine_idle_rpm;
+}
+
+static void update_suspension(
+    KixVehicleState *state,
+    const KixVehicleConfig *config,
+    float dt,
+    KixGroundHeightFn ground_height,
+    void *ground_user,
+    float wheel_x[KIX_VEHICLE_WHEELS],
+    float wheel_z[KIX_VEHICLE_WHEELS])
+{
+    const float static_load = config->mass_kg * config->gravity_m_s2 * 0.25f;
+    float total_load = 0.0f;
+    float pitch_moment = 0.0f;
+    float roll_moment = 0.0f;
+
+    for (int i = 0; i < KIX_VEHICLE_WHEELS; ++i) {
+        float local_x, local_z;
+        wheel_position_local(config, i, &local_x, &local_z);
+        wheel_x[i] = state->x_m + local_x * cosf(state->yaw_rad) + local_z * sinf(state->yaw_rad);
+        wheel_z[i] = state->z_m - local_x * sinf(state->yaw_rad) + local_z * cosf(state->yaw_rad);
+
+        float ground = ground_height != NULL
+            ? ground_height(wheel_x[i], wheel_z[i], ground_user)
+            : 0.0f;
+        if (!isfinite(ground)) ground = 0.0f;
+
+        /* The spring mount sits 15 cm below the body reference point. */
+        const float anchor_y = state->body_height_m - 0.15f
+            + state->pitch_rad * local_z - state->roll_rad * local_x;
+        const float spring_length = anchor_y - (ground + config->tire_radius_m);
+        const float compression = config->suspension_rest_m - spring_length;
+        KixWheelState *wheel = &state->wheels[i];
+        const float compression_velocity =
+            (compression - wheel->suspension_compression_m) / dt;
+
+        float load = static_load
+            + config->spring_rate_n_m * compression
+            + config->damper_n_s_m * compression_velocity;
+        load = clampf_local(load, 0.0f, config->mass_kg * config->gravity_m_s2 * 1.7f);
+
+        wheel->ground_height_m = ground;
+        wheel->suspension_velocity_m_s = compression_velocity;
+        wheel->suspension_compression_m = compression;
+        wheel->normal_load_n = load;
+
+        total_load += load;
+        pitch_moment += local_z * load;
+        roll_moment -= local_x * load;
+    }
+
+    state->vertical_velocity_m_s +=
+        (total_load - config->mass_kg * config->gravity_m_s2) / config->mass_kg * dt;
+    state->body_height_m += state->vertical_velocity_m_s * dt;
+
+    const float pitch_inertia =
+        config->mass_kg * (squaref_local(config->wheelbase_m) + 0.40f) / 12.0f;
+    const float roll_inertia =
+        config->mass_kg * (squaref_local(config->front_track_m) + 0.40f) / 12.0f;
+    const float pitch_accel = (pitch_moment
+        - config->mass_kg * config->gravity_m_s2 * config->wheelbase_m * 0.0f)
+        / (pitch_inertia > 1.0f ? pitch_inertia : 1.0f);
+    const float roll_accel = roll_moment
+        / (roll_inertia > 1.0f ? roll_inertia : 1.0f);
+
+    state->pitch_rate_rad_s += pitch_accel * dt;
+    state->roll_rate_rad_s += roll_accel * dt;
+    state->pitch_rate_rad_s *= 0.995f;
+    state->roll_rate_rad_s *= 0.995f;
+    state->pitch_rad += state->pitch_rate_rad_s * dt;
+    state->roll_rad += state->roll_rate_rad_s * dt;
+    state->pitch_rad = clampf_local(state->pitch_rad, -0.30f, 0.30f);
+    state->roll_rad = clampf_local(state->roll_rad, -0.30f, 0.30f);
+}
+
+static void step_subframe(
+    KixVehicleState *state,
+    const KixVehicleConfig *config,
+    const KixVehicleInput *input,
+    float dt,
+    KixGroundHeightFn ground_height,
+    void *ground_user)
+{
+    static const float air_density = 1.225f;
+    float wheel_world_x[KIX_VEHICLE_WHEELS];
+    float wheel_world_z[KIX_VEHICLE_WHEELS];
+    float total_force_x = 0.0f;
+    float total_force_z = 0.0f;
+    float yaw_moment = 0.0f;
+    float driven_speed = 0.0f;
+
+    update_suspension(
+        state, config, dt, ground_height, ground_user, wheel_world_x, wheel_world_z);
+
+    /* Rear-wheel drive, as the baseline E30 configuration. */
+    driven_speed = 0.5f * (
+        state->wheels[WHEEL_REAR_LEFT].angular_speed_rad_s
+        + state->wheels[WHEEL_REAR_RIGHT].angular_speed_rad_s);
+    const int gear_index = (state->gear >= 1 && state->gear <= KIX_VEHICLE_GEARS)
+        ? state->gear - 1 : 0;
+    float ratio = config->gear_ratios[gear_index];
+    float engine_rpm = fabsf(driven_speed) * ratio * config->final_drive
+        * 60.0f / (2.0f * KIX_PI);
+    if (engine_rpm < config->engine_idle_rpm) engine_rpm = config->engine_idle_rpm;
+    state->engine_rpm = clampf_local(engine_rpm, config->engine_idle_rpm, config->engine_redline_rpm);
+
+    if (state->engine_rpm > config->shift_up_rpm && state->gear < KIX_VEHICLE_GEARS) {
+        state->gear++;
+    } else if (state->engine_rpm < config->shift_down_rpm && state->gear > 1) {
+        state->gear--;
+    }
+    ratio = config->gear_ratios[state->gear - 1];
+
+    const float engine_torque = engine_torque_at_rpm(config, state->engine_rpm)
+        * input->throttle;
+    const float axle_torque = engine_torque * ratio * config->final_drive
+        * config->drivetrain_efficiency;
+    const float drive_torque = axle_torque * 0.5f;
+
+    const float speed = sqrtf(
+        squaref_local(state->velocity_lateral_m_s) + squaref_local(state->velocity_forward_m_s));
+    const float steer_limit = config->max_steer_rad / (1.0f + speed * 0.035f);
+    const float requested_steer = input->steering * steer_limit;
+    const float abs_steer = fabsf(requested_steer);
+    const float tangent = tanf(abs_steer);
+    float inner_angle = abs_steer;
+    float outer_angle = abs_steer;
+    if (tangent > 0.001f) {
+        const float radius = config->wheelbase_m / tangent;
+        const float half_track = config->front_track_m * 0.5f;
+        inner_angle = atanf(config->wheelbase_m / fmaxf(0.20f, radius - half_track));
+        outer_angle = atanf(config->wheelbase_m / (radius + half_track));
+    }
+
+    for (int i = 0; i < KIX_VEHICLE_WHEELS; ++i) {
+        KixWheelState *wheel = &state->wheels[i];
+        float local_x, local_z;
+        wheel_position_local(config, i, &local_x, &local_z);
+
+        float steer = 0.0f;
+        if (i == WHEEL_FRONT_LEFT) steer = requested_steer < 0.0f ? -inner_angle : outer_angle;
+        if (i == WHEEL_FRONT_RIGHT) steer = requested_steer > 0.0f ? inner_angle : -outer_angle;
+        wheel->steer_angle_rad = steer;
+
+        /* Velocity at each contact patch includes yaw motion about the body centre. */
+        const float point_vx = state->velocity_lateral_m_s + state->yaw_rate_rad_s * local_z;
+        const float point_vz = state->velocity_forward_m_s - state->yaw_rate_rad_s * local_x;
+        const float wheel_forward_speed =
+            point_vx * sinf(steer) + point_vz * cosf(steer);
+        const float wheel_lateral_speed =
+            point_vx * cosf(steer) - point_vz * sinf(steer);
+
+        const bool rear_driven = (i == WHEEL_REAR_LEFT || i == WHEEL_REAR_RIGHT);
+        const float drive = rear_driven ? drive_torque : 0.0f;
+        float brake_fraction = input->brake * (rear_driven ? 0.38f : 0.62f);
+        if (rear_driven) brake_fraction += input->handbrake * 0.85f;
+        brake_fraction = clampf_local(brake_fraction, 0.0f, 1.0f);
+        const float brake_torque = brake_fraction * config->max_brake_torque_nm;
+        const float direction = fabsf(wheel->angular_speed_rad_s) > 0.05f
+            ? signf_local(wheel->angular_speed_rad_s)
+            : signf_local(wheel_forward_speed);
+
+        /* Predict wheel speed before calculating slip, avoiding a locked-wheel launch frame. */
+        const float predicted_omega = wheel->angular_speed_rad_s
+            + (drive - direction * brake_torque) / config->wheel_inertia * dt;
+        const float denominator = fmaxf(fabsf(wheel_forward_speed), 1.5f);
+        const float slip_ratio = clampf_local(
+            (predicted_omega * config->tire_radius_m - wheel_forward_speed) / denominator,
+            -3.0f, 3.0f);
+        const float slip_angle = atanf(
+            wheel_lateral_speed / fmaxf(fabsf(wheel_forward_speed), 0.75f));
+
+        float mu_long = config->tire_mu;
+        float mu_lat = config->tire_mu;
+        if (rear_driven && input->handbrake > 0.01f)
+            mu_lat *= 1.0f - 0.60f * input->handbrake;
+
+        const float max_long = mu_long * wheel->normal_load_n;
+        const float max_lat = mu_lat * wheel->normal_load_n;
+        float force_long = clampf_local(
+            config->tire_longitudinal_stiffness * slip_ratio, -max_long, max_long);
+        float force_lat = clampf_local(
+            -config->tire_lateral_stiffness * slip_angle, -max_lat, max_lat);
+
+        /* Combined-slip friction ellipse: longitudinal and cornering forces share grip. */
+        const float ellipse = sqrtf(
+            squaref_local(force_long / fmaxf(max_long, 1.0f))
+            + squaref_local(force_lat / fmaxf(max_lat, 1.0f)));
+        if (ellipse > 1.0f) {
+            force_long /= ellipse;
+            force_lat /= ellipse;
+        }
+
+        const float body_force_x = force_lat * cosf(steer) + force_long * sinf(steer);
+        const float body_force_z = force_long * cosf(steer) - force_lat * sinf(steer);
+        total_force_x += body_force_x;
+        total_force_z += body_force_z;
+        yaw_moment += local_z * body_force_x - local_x * body_force_z;
+
+        wheel->longitudinal_force_n = force_long;
+        wheel->lateral_force_n = force_lat;
+        wheel->slip_ratio = slip_ratio;
+        wheel->slip_angle_rad = slip_angle;
+
+        const float brake_sign = fabsf(predicted_omega) > 0.05f
+            ? signf_local(predicted_omega) : direction;
+        wheel->angular_speed_rad_s = predicted_omega
+            - force_long * config->tire_radius_m / config->wheel_inertia * dt;
+        if (brake_fraction > 0.0f && fabsf(wheel->angular_speed_rad_s) < 0.4f
+            && fabsf(wheel_forward_speed) < 0.25f) {
+            wheel->angular_speed_rad_s = 0.0f;
+        } else {
+            wheel->angular_speed_rad_s -=
+                brake_sign * brake_torque / config->wheel_inertia * dt;
+        }
+        wheel->rotation_rad = fmodf(
+            wheel->rotation_rad + wheel->angular_speed_rad_s * dt, 2.0f * KIX_PI);
+    }
+
+    /* Aerodynamic drag and rolling resistance act against motion in the body frame. */
+    const float drag = 0.5f * air_density * config->drag_area_m2 * speed * speed;
+    const float rolling = config->mass_kg * config->gravity_m_s2 * config->rolling_resistance;
+    const float drag_x = speed > KIX_EPSILON
+        ? (drag + rolling) * state->velocity_lateral_m_s / speed : 0.0f;
+    const float drag_z = speed > KIX_EPSILON
+        ? (drag + rolling) * state->velocity_forward_m_s / speed : 0.0f;
+
+    state->velocity_lateral_m_s +=
+        (total_force_x - drag_x) / config->mass_kg * dt;
+    state->velocity_forward_m_s +=
+        (total_force_z - drag_z) / config->mass_kg * dt;
+
+    const float yaw_inertia = config->mass_kg
+        * (squaref_local(config->wheelbase_m) + squaref_local(config->front_track_m)) / 12.0f;
+    state->yaw_rate_rad_s += yaw_moment / fmaxf(yaw_inertia, 1.0f) * dt;
+    state->yaw_rate_rad_s *= 0.9992f;
+    state->yaw_rad += state->yaw_rate_rad_s * dt;
+
+    const float cy = cosf(state->yaw_rad);
+    const float sy = sinf(state->yaw_rad);
+    const float world_vx = state->velocity_lateral_m_s * cy
+        + state->velocity_forward_m_s * sy;
+    const float world_vz = -state->velocity_lateral_m_s * sy
+        + state->velocity_forward_m_s * cy;
+    state->x_m += world_vx * dt;
+    state->z_m += world_vz * dt;
+    state->odometer_m += speed * dt;
+    state->speed_kmh = speed * 3.6f;
+
+    if (state->body_height_m < 0.34f)
+        state->body_height_m = 0.34f;
+    if (state->body_height_m > 1.50f)
+        state->body_height_m = 1.50f;
+}
+
+void kix_vehicle_step(
+    KixVehicleState *state,
+    const KixVehicleConfig *config,
+    const KixVehicleInput *input,
+    float frame_dt_s,
+    KixGroundHeightFn ground_height,
+    void *ground_user)
+{
+    if (state == NULL || config == NULL || input == NULL
+        || !isfinite(frame_dt_s) || frame_dt_s <= 0.0f)
+        return;
+
+    KixVehicleInput safe = *input;
+    safe.throttle = clampf_local(safe.throttle, 0.0f, 1.0f);
+    safe.brake = clampf_local(safe.brake, 0.0f, 1.0f);
+    safe.handbrake = clampf_local(safe.handbrake, 0.0f, 1.0f);
+    safe.steering = clampf_local(safe.steering, -1.0f, 1.0f);
+
+    const float frame_dt = clampf_local(frame_dt_s, 0.0f, KIX_MAX_FRAME_DT);
+    int steps = (int)ceilf(frame_dt / KIX_FIXED_STEP);
+    if (steps < 1) steps = 1;
+    if (steps > 16) steps = 16;
+    const float dt = frame_dt / (float)steps;
+
+    for (int i = 0; i < steps; ++i)
+        step_subframe(state, config, &safe, dt, ground_height, ground_user);
+}

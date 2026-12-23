@@ -1,0 +1,86 @@
+name: Monza Kala Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-physics-and-assets:
+    name: Host physics tests + GLB validation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout game
+        uses: actions/checkout@v4
+      - name: Compile physics tests
+        run: |
+          mkdir -p build
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude \
+            src/physics/vehicle.c tests/physics_tests.c -lm -o build/physics_tests
+      - name: Run physics tests
+        run: ./build/physics_tests
+      - name: Validate BMW E30 GLB
+        run: |
+          python3 tools/inspect_glb.py models/low_poly_car_-_bmw_e30_1985_white.glb \
+            --report build/bmw_e30_report.json
+          cat build/bmw_e30_report.json
+      - name: Upload model report
+        uses: actions/upload-artifact@v4
+        with:
+          name: monza-kala-bmw-e30-report
+          path: build/bmw_e30_report.json
+          if-no-files-found: error
+
+  xbox360-xex:
+    name: Xbox 360 RGH XEX build
+    runs-on: ubuntu-24.04
+    env:
+      XSDK_REF: 9e6de98f6b5d737bce0fecd2864edae94bdd2637
+    steps:
+      - name: Checkout game
+        uses: actions/checkout@v4
+      - name: Install XSDK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison flex texinfo libgmp-dev \
+            libmpfr-dev libmpc-dev curl xz-utils patch python3 cmake ninja-build git
+      - name: Cache Xbox 360 cross toolchain
+        id: xsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/xsdk-gcc
+          key: ${{ runner.os }}-xsdk-${{ env.XSDK_REF }}-gcc15-binutils247-newlib46-v1
+      - name: Checkout pinned XSDK
+        run: |
+          git clone https://github.com/xenosworks/xsdk.git "$RUNNER_TEMP/xsdk"
+          git -C "$RUNNER_TEMP/xsdk" checkout "$XSDK_REF"
+      - name: Build Xbox 360 cross toolchain
+        if: steps.xsdk-cache.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP/xsdk"
+          PREFIX="$HOME/xsdk-gcc" WORK="$HOME/xsdk-gcc-work" \
+            JOBS="$(nproc)" tools/toolchain/build.sh
+      - name: Build XSDK runtime and tools
+        run: |
+          cd "$RUNNER_TEMP/xsdk"
+          make -j"$(nproc)"
+      - name: Configure Monza Kala for Xbox 360
+        run: |
+          cmake -S . -B build/xbox360 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/xsdk/cmake/xsdk.cmake"
+      - name: Build native Xbox 360 XEX
+        run: |
+          cmake --build build/xbox360 --verbose
+          test -s build/xbox360/monza_kala.xex
+          file build/xbox360/monza_kala.xex || true
+          ls -lh build/xbox360/monza_kala.xex
+      - name: Upload Xbox 360 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Monza-Kala-Xbox360-XEX
+          path: build/xbox360/monza_kala.xex
+          if-no-files-found: error
+          retention-days: 30
