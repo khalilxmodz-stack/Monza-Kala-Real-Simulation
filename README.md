@@ -1,27 +1,28 @@
 # Monza Kala Real Simulation
 
-**Target:** Xbox 360 RGH/JTAG  
-**Executable:** native `.xex` title  
-**Project stage:** vehicle-physics bring-up (0.1.0)
+**Platform:** Xbox 360 RGH/JTAG  
+**Executable:** native Xbox 360 \`.xex\`  
+**Current milestone:** 0.2.0 — 3D single-player prototype
 
-Monza Kala is a car-only driving simulation prototype. The first vehicle is the BMW E30 GLB already stored in `models/`. The current milestone establishes the vehicle dynamics core, a controller-driven Xbox 360 title, and an automated asset-validation/build pipeline. The GLB is currently validated as source content; it is **not yet rendered in-game**.
+Monza Kala is a car-only driving simulation project. The first vehicle is the BMW E30 1985 GLB stored in \`models/\`. The project is built in C around a lightweight vehicle-physics module and the open-source XSDK runtime.
 
-## Current implementation
+## Implemented in this milestone
 
-- Fixed-step vehicle update at 120 Hz (the game loop presents at 60 Hz).
-- Rear-wheel-drive power delivery with a five-speed automatic gearbox.
-- Engine torque curve, wheel angular velocity, service brakes and handbrake.
-- Four independent spring/damper suspension corners.
-- Front-wheel Ackermann steering.
-- Per-wheel slip ratio and slip angle, longitudinal/cornering tyre forces, and a combined-slip friction ellipse.
-- Rolling resistance and aerodynamic drag.
-- Host-side regression tests for stability, acceleration, gear changes, steering and braking.
-- Xbox 360 RGH build target using the open-source XSDK toolchain and native XEX packaging.
-- GLB 2.0 container and scene/mesh/material/image report generated during CI.
+- Rear-wheel-drive vehicle dynamics, five-speed automatic gearbox and engine torque curve.
+- Four spring/damper suspension corners, Ackermann steering, tyre slip and a combined-grip friction ellipse.
+- GLB 2.0 scene traversal with node transforms applied before asset conversion.
+- Offline GLB-to-KMSH converter. KMSH stores local-space positions, normals, UV coordinates, 16-bit indices and per-part pivots.
+- Automatic separation of the supplied merged Tire mesh into \`Wheel_FL\`, \`Wheel_FR\`, \`Wheel_RL\` and \`Wheel_RR\`.
+- Native XSDK indexed-mesh rendering, depth testing, directional lighting and a third-person chase camera.
+- Procedural oval test circuit, generated as a triangle mesh.
+- Vertical triangle queries against the same rendered road/ground mesh for each suspension corner.
+- Host-side vehicle, track-collision and asset-conversion checks.
 
-## Controls (player 1)
+The first renderer currently uses per-material lighting tints. The original GLB and its embedded images remain preserved as source assets; runtime PNG/PBR texture upload and material-map sampling are a later visual milestone.
 
-| Input | Action |
+## Controls
+
+| Controller | Action |
 |---|---|
 | Left stick | Steering |
 | Right trigger | Accelerate |
@@ -29,34 +30,62 @@ Monza Kala is a car-only driving simulation prototype. The first vehicle is the 
 | A | Handbrake |
 | Back | Exit to dashboard |
 
-## Build
+## Runtime asset format: KMSH
 
-### Physics tests on Linux
+The converter writes a compact little-endian file with:
 
-```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude \
-  src/physics/vehicle.c tests/physics_tests.c -lm -o physics_tests
-./physics_tests
-```
+- 12-byte header: magic \`KMSH\`, version, part count and table offset.
+- One fixed 60-byte record per mesh part.
+- Interleaved 32-byte vertices: position (3 floats), normal (3 floats), UV (2 floats).
+- 16-bit triangle indices and a local pivot for each wheel.
+- Vehicle coordinates in metres: X lateral, Y up, Z forward.
 
-### Xbox 360 RGH
+The converter embeds the generated KMSH bytes into a C header during the Xbox build, so the title does not need a GLB parser at runtime.
 
-The GitHub Actions workflow checks out the pinned XSDK revision, builds its PowerPC/Xenon cross toolchain, builds the XSDK runtime, then produces `monza_kala.xex`. The XEX is uploaded as the `Monza-Kala-Xbox360-XEX` workflow artifact.
+Run the converter locally:
 
-The XSDK toolchain is an open-source implementation for unsigned Xbox 360 RGH/JTAG titles. It is not Microsoft's leaked XDK and does not require it.
+\`\`\`sh
+python3 tools/glb_to_kmesh.py models/low_poly_car_-_bmw_e30_1985_white.glb \\
+  --output build/bmw_e30.kmesh \\
+  --header build/generated/bmw_e30_asset.h \\
+  --report build/bmw_e30_report.json
+python3 tools/check_kmesh_report.py build/bmw_e30_report.json build/bmw_e30.kmesh
+\`\`\`
+
+## Build and cache
+
+GitHub Actions builds the host tests and the Xbox 360 title separately. The XEX job caches:
+
+- \`~/xsdk-gcc\`: the Xenon PowerPC cross-compiler and binutils.
+- \`~/xsdk-gcc-work\`: downloaded sources, intermediate compiler builds and completed-stage stamps.
+- \`~/.cache/monza-xsdk-build\`: compiled XSDK runtime objects, \`libxsdk.a\` and the host shader compiler \`libxsc.so\`.
+
+The XSDK revision is pinned in \`.github/workflows/build.yml\`; changing that revision or intentionally changing the compiler build recipe requires a cache-key version bump. On a cold runner, the toolchain still has to be built once. Later workflow runs restore the compiler and SDK caches and only rebuild project files and changed dependencies.
+
+Build artifacts:
+- \`Monza-Kala-Xbox360-XEX\`: \`monza_kala.xex\`
+- \`Monza-Kala-BMW-E30-KMSH\`: converted runtime model and validation report
+
+## Split-screen is intentionally last
+
+**Local two-player split-screen is deferred until the final development stage.** I will only begin split-screen after the single-player game is complete and stable: vehicle handling, car rendering, tracks, triangle collisions, camera, controls, UI/audio, and performance work must be finished first. Until then, the project remains a single-player title; no split-screen code is included in this milestone.
+
+## Known limitations
+
+- The current circuit is a procedural oval test track, not a final recreation of Monza.
+- Triangle collision currently provides vertical road/ground contact for the suspension; walls, barriers, and general rigid-body triangle collision are not implemented yet.
+- The model is rendered with material tints; embedded GLB textures are not yet sampled by the runtime renderer.
+- The game has not yet been verified on a physical RGH/JTAG console. A successful CI build proves compilation and XEX packaging, not actual console execution or performance.
 
 ## Next milestones
 
-1. Parse the validated GLB and convert its meshes/materials into a compact runtime format; verify that all four wheels are independently addressable.
-2. Render the BMW E30 with a third-person chase camera and wheel/suspension animation.
-3. Replace the flat-ground contact assumption with track mesh raycasts and collision response.
-4. Add player 2, a shared two-car simulation, and horizontal split-screen rendering.
-5. Profile frame time and memory on the actual RGH console.
+1. Verify the model and wheel orientation on Xenia and a physical RGH console; tune scale and camera.
+2. Add track edge/barrier collision and more complete triangle-mesh collision response.
+3. Add model texture conversion/upload and correct GLB material appearance.
+4. Improve vehicle suspension, wheel contact and driving behaviour against track geometry.
+5. Add audio, menus, settings, and performance profiling.
+6. **Only after the single-player game is finished:** add local two-player split-screen.
 
-## Verification status
+## License and source asset
 
-A successful GitHub Actions build proves that the source and XEX packaging compile. It does **not** prove the title runs on physical hardware. Console verification still requires launching the artifact on an RGH/JTAG Xbox 360 and checking its log and controller response.
-
-## Asset
-
-- `models/low_poly_car_-_bmw_e30_1985_white.glb`: original source model, retained without modification.
+The repository retains the original GLB source model unchanged. Check the model's original Sketchfab license before distributing builds that include its geometry or textures.

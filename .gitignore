@@ -1,5 +1,5 @@
 build/
-*.elf
+*.o
 *.xex
-*.log
 __pycache__/
+*.pyc
