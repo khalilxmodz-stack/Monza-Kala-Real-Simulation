@@ -36,15 +36,21 @@ static void add_barrier_quad(
     if (track->barrier_triangle_count + 2u > MONZA_TRACK_COLLISION_TRIANGLES)
         return;
 
-    const float radial_x = edge_a->position[0] - center_x;
-    const float radial_z = edge_a->position[2] - center_z;
-    const float radial_length = sqrtf(radial_x * radial_x + radial_z * radial_z);
-    if (radial_length < 0.0001f)
+    const float edge_x = edge_b->position[0] - edge_a->position[0];
+    const float edge_z = edge_b->position[2] - edge_a->position[2];
+    const float edge_length = sqrtf(edge_x * edge_x + edge_z * edge_z);
+    if (edge_length < 0.0001f)
         return;
 
-    /* Both rail normals point back toward the drivable strip, for either side. */
-    const float normal_x = -radial_x / radial_length;
-    const float normal_z = -radial_z / radial_length;
+    /* The wall normal is perpendicular to its real triangle edge, then oriented inward. */
+    float normal_x = edge_z / edge_length;
+    float normal_z = -edge_x / edge_length;
+    const float toward_center_x = center_x - edge_a->position[0];
+    const float toward_center_z = center_z - edge_a->position[2];
+    if (normal_x * toward_center_x + normal_z * toward_center_z < 0.0f) {
+        normal_x = -normal_x;
+        normal_z = -normal_z;
+    }
 
     float a[3] = { edge_a->position[0], GROUND_Y, edge_a->position[2] };
     float b[3] = { edge_b->position[0], GROUND_Y, edge_b->position[2] };
